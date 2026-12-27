@@ -1,0 +1,72 @@
+#!/bin/bash
+set -e
+
+APP_NAME="ConcertSplitter"
+SCRIPT_PY="concert_splitter.py"
+ICON_PNG="concertsplitter.png"
+ARCH=$(uname -m)
+
+if [ ! -f "$SCRIPT_PY" ]; then
+    echo "❌ Erreur : Le fichier '$SCRIPT_PY' est introuvable."
+    exit 1
+fi
+
+echo "=== 1. Création de l'environnement de compilation ==="
+rm -rf build_env
+python3 -m venv --system-site-packages build_env
+source build_env/bin/activate
+pip install --upgrade pip -q
+pip install pyinstaller -q
+
+echo "=== 2. Compilation du binaire avec PyInstaller ==="
+pyinstaller --onefile --windowed --name "$APP_NAME" "$SCRIPT_PY"
+deactivate
+
+echo "=== 3. Préparation de la structure AppDir ==="
+rm -rf "${APP_NAME}.AppDir"
+mkdir -p "${APP_NAME}.AppDir/usr/bin"
+cp "dist/${APP_NAME}" "${APP_NAME}.AppDir/usr/bin/"
+
+cat << 'APP_EOF' > "${APP_NAME}.AppDir/AppRun"
+#!/bin/sh
+HERE="$(dirname "$(readlink -f "${0}")")"
+exec "${HERE}/usr/bin/ConcertSplitter" "$@"
+APP_EOF
+chmod +x "${APP_NAME}.AppDir/AppRun"
+
+cat << 'DESK_EOF' > "${APP_NAME}.AppDir/${APP_NAME}.desktop"
+[Desktop Entry]
+Type=Application
+Name=ConcertSplitter
+Comment=Téléchargeur et découpeur automatique de concerts audio
+Exec=ConcertSplitter
+Icon=concertsplitter
+Categories=AudioVideo;Audio;
+DESK_EOF
+
+# Intégration de l'icône personnalisée
+if [ -f "$ICON_PNG" ]; then
+    cp "$ICON_PNG" "${APP_NAME}.AppDir/concertsplitter.png"
+    cp "$ICON_PNG" "${APP_NAME}.AppDir/usr/bin/concertsplitter.png"
+else
+    echo "⚠️ Attention : '$ICON_PNG' introuvable, l'AppImage n'aura pas d'icône personnalisée."
+fi
+
+echo "=== 4. Récupération de appimagetool ==="
+TOOL="appimagetool-${ARCH}.AppImage"
+URL_HOST="https://github.com"
+URL_PATH="/AppImage/appimagetool/releases/download/continuous/${TOOL}"
+if [ ! -f "$TOOL" ]; then
+    wget -q --show-progress "${URL_HOST}${URL_PATH}"
+    chmod +x "$TOOL"
+fi
+
+echo "=== 5. Génération de l'AppImage finale ==="
+rm -f "${APP_NAME}-${ARCH}.AppImage"
+ARCH="$ARCH" ./"$TOOL" --appimage-extract-and-run "${APP_NAME}.AppDir" "${APP_NAME}-${ARCH}.AppImage"
+
+echo "=== 6. Nettoyage des fichiers temporaires ==="
+rm -rf build dist build_env "${APP_NAME}.spec" "${APP_NAME}.AppDir" "$TOOL"
+
+echo ""
+echo "🎉 Succès ! Votre paquet autonome avec icône est prêt : ${APP_NAME}-${ARCH}.AppImage"
