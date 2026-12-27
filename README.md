@@ -9,6 +9,12 @@
   <img src="screenshot.png" alt="Aperçu de ConcertSplitter" width="800">
 </p>
 
+## 💡 Pourquoi ConcertSplitter ?
+Transformer un concert diffusé en replay (Arte Concert, France.tv, YouTube...) en un véritable album audio nécessite habituellement de jongler entre **3 ou 4 outils différents** : un téléchargeur vidéo, un éditeur audio comme Audacity pour repérer les silences et découper les morceaux, puis un gestionnaire de tags comme Kid3 pour nommer les pistes et ajouter la pochette.
+
+**ConcertSplitter réunit tout ce flux en une seule fenêtre native Linux :** vous collez le lien, vous vérifiez et ajustez les coupures à l'oreille, vous appliquez une pochette carrée et vous obtenez directement un dossier prêt pour votre lecteur audio ou votre autoradio.
+
+
 ## ✨ Fonctionnalités
 - **Téléchargement & Maintenance autonome :** Télécharge automatiquement `yt-dlp` et `FFmpeg` au premier lancement sans configuration manuelle. En cas de blocage d'une plateforme (Arte, YouTube...), un bouton de réparation du moteur apparaît automatiquement.
 - **Découpage intelligent :** Par chapitres intégrés ou par détection de silences (avec réglage du seuil et de la durée minimale des morceaux).
