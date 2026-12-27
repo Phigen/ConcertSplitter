@@ -9,7 +9,8 @@
   <img src="screenshot.png" alt="Aperçu de ConcertSplitter" width="800">
 </p>
 
-- **Téléchargement & Moteurs autonomes :** Télécharge et met à jour automatiquement `yt-dlp` et `FFmpeg` sans configuration manuelle.
+## ✨ Fonctionnalités
+- **Téléchargement & Maintenance autonome :** Télécharge automatiquement `yt-dlp` et `FFmpeg` au premier lancement sans configuration manuelle. En cas de blocage d'une plateforme (Arte, YouTube...), un bouton de réparation du moteur apparaît automatiquement.
 - **Découpage intelligent :** Par chapitres intégrés ou par détection de silences (avec réglage du seuil et de la durée minimale des morceaux).
 - **Prévisualisation, Édition & Calage précis :**
   - Ajustement au seconde près (**`-1s` / `+1s`**) du début et de la fin de chaque piste (idéal pour retirer un jingle d'introduction comme sur Arte ou les applaudissements de fin).
@@ -17,6 +18,7 @@
   - Renommage par double-clic, importation d'une tracklist par copier-coller, fusion de segments consécutifs et suppression des pistes indésirables.
 - **Pochette d'album (1:1) :** Récupération automatique de la vignette vidéo, recherche de pochettes officielles en ligne, collage direct depuis le presse-papiers ou sélection d'un fichier local (recadrage carré `800×800 px` intégré).
 - **Traitement audio & Tags :** Fondu doux en début/fin de piste (`0,5 s`), normalisation du volume (EBU R128), export en MP3, FLAC, M4A ou Opus avec tags complets (Artiste, Album, Année, Piste).
+
 
 ## 🚀 Installation (Linux x86_64)
 1. Téléchargez le fichier `ConcertSplitter-x86_64.AppImage` dans l'onglet **[Releases](../../releases)**.
