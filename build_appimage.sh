@@ -2,6 +2,7 @@
 set -e
 
 APP_NAME="ConcertSplitter"
+VERSION="1.1.0"
 SCRIPT_PY="concert_splitter.py"
 ICON_PNG="concertsplitter.png"
 ARCH=$(uname -m)
@@ -22,7 +23,7 @@ echo "=== 2. Compilation du binaire avec PyInstaller (--onedir) ==="
 pyinstaller --onedir --windowed --name "$APP_NAME" "$SCRIPT_PY"
 deactivate
 
-echo "=== 3. Allègement (suppression des 1,2 Go de thèmes/icônes redondants) ==="
+echo "=== 3. Allègement (suppression des thèmes/icônes système redondants) ==="
 rm -rf "dist/${APP_NAME}/_internal/share/icons"
 rm -rf "dist/${APP_NAME}/_internal/share/themes"
 
@@ -38,7 +39,7 @@ exec "${HERE}/usr/bin/ConcertSplitter" "$@"
 APP_EOF
 chmod +x "${APP_NAME}.AppDir/AppRun"
 
-cat << 'DESK_EOF' > "${APP_NAME}.AppDir/${APP_NAME}.desktop"
+cat << DESK_EOF > "${APP_NAME}.AppDir/${APP_NAME}.desktop"
 [Desktop Entry]
 Type=Application
 Name=ConcertSplitter
@@ -46,6 +47,7 @@ Comment=Téléchargeur et découpeur automatique de concerts audio
 Exec=ConcertSplitter
 Icon=concertsplitter
 Categories=AudioVideo;Audio;
+X-AppImage-Version=${VERSION}
 DESK_EOF
 
 if [ -f "$ICON_PNG" ]; then
@@ -63,12 +65,13 @@ if [ ! -f "$TOOL" ]; then
 fi
 
 echo "=== 6. Génération de l'AppImage finale ==="
-rm -f "${APP_NAME}-${ARCH}.AppImage"
-ARCH="$ARCH" ./"$TOOL" --appimage-extract-and-run "${APP_NAME}.AppDir" "${APP_NAME}-${ARCH}.AppImage"
+OUTPUT_FILE="${APP_NAME}-${VERSION}-${ARCH}.AppImage"
+rm -f "$OUTPUT_FILE"
+ARCH="$ARCH" VERSION="$VERSION" ./"$TOOL" --appimage-extract-and-run "${APP_NAME}.AppDir" "$OUTPUT_FILE"
 
 echo "=== 7. Nettoyage des fichiers temporaires ==="
 rm -rf build dist build_env "${APP_NAME}.spec" "${APP_NAME}.AppDir" "$TOOL"
 
 echo ""
-ls -lh "${APP_NAME}-${ARCH}.AppImage"
-echo "🎉 Succès ! Votre paquet autonome allégé est prêt."
+ls -lh "$OUTPUT_FILE"
+echo "🎉 Succès ! Votre paquet autonome versionné est prêt : $OUTPUT_FILE"

@@ -15,6 +15,8 @@ import urllib.request
 import webbrowser
 import zipfile
 
+APP_VERSION = "1.1.0"
+
 import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango
@@ -28,10 +30,14 @@ class ConcertSplitterWindow(Gtk.Window):
 
         header = Gtk.HeaderBar()
         header.set_show_close_button(True)
-        header.props.title = "ConcertSplitter"
+        header.props.title = f"ConcertSplitter v{APP_VERSION}"
         header.props.subtitle = "Téléchargement, édition et découpage de concerts"
 
-        self.btn_update_yt = Gtk.Button(label="Mettre à jour yt-dlp")
+        self.btn_update_yt = Gtk.Button(label="🔄 Réparer le moteur vidéo")
+        self.btn_update_yt.get_style_context().add_class("destructive-action")
+        self.btn_update_yt.set_tooltip_text("Une mise à jour du moteur de téléchargement est recommandée suite à une erreur")
+        self.btn_update_yt.set_no_show_all(True)
+        self.btn_update_yt.hide()
         self.btn_update_yt.connect("clicked", self.on_update_ytdlp_clicked)
         header.pack_end(self.btn_update_yt)
         self.set_titlebar(header)
@@ -259,10 +265,42 @@ class ConcertSplitterWindow(Gtk.Window):
         box_table_tools = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         box_prev_inner.pack_start(box_table_tools, False, False, 0)
 
-        self.btn_preview_audio = Gtk.Button(label="▶ Écouter (8s)")
+        self.btn_preview_audio = Gtk.Button(label="▶ Début (8s)")
+        self.btn_preview_audio.set_tooltip_text("Écouter les 8 premières secondes de la piste")
         self.btn_preview_audio.set_sensitive(False)
-        self.btn_preview_audio.connect("clicked", self.on_preview_audio_clicked)
+        self.btn_preview_audio.connect("clicked", lambda w: self.on_preview_audio_clicked(w, mode="start"))
         box_table_tools.pack_start(self.btn_preview_audio, False, False, 0)
+
+        self.btn_preview_end = Gtk.Button(label="▶ Fin (5s)")
+        self.btn_preview_end.set_tooltip_text("Écouter les 5 dernières secondes de la piste")
+        self.btn_preview_end.set_sensitive(False)
+        self.btn_preview_end.connect("clicked", lambda w: self.on_preview_audio_clicked(w, mode="end"))
+        box_table_tools.pack_start(self.btn_preview_end, False, False, 0)
+
+        box_nudge = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        box_table_tools.pack_start(box_nudge, False, False, 4)
+
+        box_nudge.pack_start(Gtk.Label(label="Début:"), False, False, 2)
+        self.btn_start_minus = Gtk.Button(label="-1s")
+        self.btn_start_minus.set_sensitive(False)
+        self.btn_start_minus.connect("clicked", lambda w: self.nudge_time("start", -1.0))
+        box_nudge.pack_start(self.btn_start_minus, False, False, 0)
+
+        self.btn_start_plus = Gtk.Button(label="+1s")
+        self.btn_start_plus.set_sensitive(False)
+        self.btn_start_plus.connect("clicked", lambda w: self.nudge_time("start", 1.0))
+        box_nudge.pack_start(self.btn_start_plus, False, False, 0)
+
+        box_nudge.pack_start(Gtk.Label(label="Fin:"), False, False, 4)
+        self.btn_end_minus = Gtk.Button(label="-1s")
+        self.btn_end_minus.set_sensitive(False)
+        self.btn_end_minus.connect("clicked", lambda w: self.nudge_time("end", -1.0))
+        box_nudge.pack_start(self.btn_end_minus, False, False, 0)
+
+        self.btn_end_plus = Gtk.Button(label="+1s")
+        self.btn_end_plus.set_sensitive(False)
+        self.btn_end_plus.connect("clicked", lambda w: self.nudge_time("end", 1.0))
+        box_nudge.pack_start(self.btn_end_plus, False, False, 0)
 
         self.btn_rename = Gtk.Button(label="Renommer")
         self.btn_rename.set_sensitive(False)
@@ -461,9 +499,10 @@ class ConcertSplitterWindow(Gtk.Window):
             except Exception:
                 pass
         self.preview_temp_file = None
-        GLib.idle_add(self.btn_preview_audio.set_label, "▶ Écouter (8s)")
+        GLib.idle_add(self.btn_preview_audio.set_label, "▶ Début (8s)")
+        GLib.idle_add(self.btn_preview_end.set_label, "▶ Fin (5s)")
 
-    def on_preview_audio_clicked(self, widget):
+    def on_preview_audio_clicked(self, widget, mode="start"):
         if self.preview_process and self.preview_process.poll() is None:
             self.stop_audio_preview()
             return
@@ -473,9 +512,34 @@ class ConcertSplitterWindow(Gtk.Window):
             return
         idx = int(paths[0].to_string())
         start, end, _ = self.detected_segments[idx]
-        duration = min(8.0, end - start)
-        self.btn_preview_audio.set_label("⏹ Stop")
-        threading.Thread(target=self._run_audio_preview, args=(start, duration), daemon=True).start()
+        if mode == "start":
+            play_start = start
+            duration = min(8.0, end - start)
+            self.btn_preview_audio.set_label("⏹ Stop")
+        else:
+            duration = min(5.0, end - start)
+            play_start = max(start, end - duration)
+            self.btn_preview_end.set_label("⏹ Stop")
+        threading.Thread(target=self._run_audio_preview, args=(play_start, duration), daemon=True).start()
+
+    def nudge_time(self, edge, delta):
+        selection = self.treeview.get_selection()
+        _, paths = selection.get_selected_rows()
+        if len(paths) != 1:
+            return
+        idx = int(paths[0].to_string())
+        start, end, title = self.detected_segments[idx]
+        if edge == "start":
+            new_start = max(0.0, min(end - 2.0, start + delta))
+            self.detected_segments[idx] = (new_start, end, title)
+            self.liststore[idx][2] = self.format_time(new_start)
+            self.liststore[idx][4] = self.format_time(end - new_start)
+        else:
+            max_end = self.total_duration if self.total_duration > 0 else end + 60.0
+            new_end = max(start + 2.0, min(max_end, end + delta))
+            self.detected_segments[idx] = (start, new_end, title)
+            self.liststore[idx][3] = self.format_time(new_end)
+            self.liststore[idx][4] = self.format_time(new_end - start)
 
     def _run_audio_preview(self, start, duration):
         try:
@@ -577,6 +641,11 @@ class ConcertSplitterWindow(Gtk.Window):
         c = len(paths)
         self.btn_rename.set_sensitive(c == 1)
         self.btn_preview_audio.set_sensitive(c == 1)
+        self.btn_preview_end.set_sensitive(c == 1)
+        self.btn_start_minus.set_sensitive(c == 1)
+        self.btn_start_plus.set_sensitive(c == 1)
+        self.btn_end_minus.set_sensitive(c == 1)
+        self.btn_end_plus.set_sensitive(c == 1)
         self.btn_delete.set_sensitive(c >= 1)
         contig = c >= 2 and all(int(paths[i].to_string()) + 1 == int(paths[i+1].to_string()) for i in range(c - 1))
         self.btn_merge.set_sensitive(contig)
@@ -703,7 +772,7 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_paste_list.set_sensitive(s and has)
         self.btn_open_folder.set_sensitive(s and bool(self.last_output_folder))
         if not s:
-            for b in (self.btn_rename, self.btn_merge, self.btn_delete, self.btn_preview_audio):
+            for b in (self.btn_rename, self.btn_merge, self.btn_delete, self.btn_preview_audio, self.btn_preview_end, self.btn_start_minus, self.btn_start_plus, self.btn_end_minus, self.btn_end_plus):
                 b.set_sensitive(False)
 
     def format_time(self, sec):
@@ -747,7 +816,7 @@ class ConcertSplitterWindow(Gtk.Window):
             if shutil.which("yt-dlp"):
                 return shutil.which("yt-dlp")
         bname = "yt-dlp_linux_aarch64" if "aarch64" in platform.machine().lower() else "yt-dlp_linux"
-        url = "https://github.com" + bname
+        url = "https://github.com" + "/yt-dlp/yt-dlp/releases/latest/download/" + bname
         self.set_progress(pulse=True, status=f"Téléchargement de {bname}...")
         urllib.request.urlretrieve(url, self.local_ytdlp)
         self.make_executable(self.local_ytdlp)
@@ -755,7 +824,18 @@ class ConcertSplitterWindow(Gtk.Window):
 
     def on_update_ytdlp_clicked(self, widget):
         self.set_buttons_sensitive(False)
-        threading.Thread(target=lambda: (self.get_ytdlp_executable(True), self.set_progress(1.0, "yt-dlp mis à jour !"), self.set_buttons_sensitive(True)), daemon=True).start()
+        threading.Thread(target=self._run_update_ytdlp, daemon=True).start()
+
+    def _run_update_ytdlp(self):
+        try:
+            self.get_ytdlp_executable(True)
+            self.set_progress(1.0, "Moteur de téléchargement mis à jour !", False)
+            GLib.idle_add(self.btn_update_yt.hide)
+        except Exception as e:
+            self.set_progress(0.0, "Erreur lors de la mise à jour", False)
+            self.show_error(f"Impossible de mettre à jour le moteur :\n{e}")
+        finally:
+            self.set_buttons_sensitive(True)
 
     def get_duration(self, ffprobe_bin, fp):
         res = subprocess.run([ffprobe_bin, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", fp], capture_output=True, text=True)
@@ -775,7 +855,8 @@ class ConcertSplitterWindow(Gtk.Window):
                 self.set_progress(float(m.group(1)) / 100.0, line.replace("[download]", "Téléchargement :").strip(), False)
         p.wait()
         if p.returncode != 0:
-            raise RuntimeError("Échec du téléchargement.")
+            GLib.idle_add(self.btn_update_yt.show)
+            raise RuntimeError("Échec du téléchargement.\nVérifiez le lien ou cliquez sur 'Réparer le moteur vidéo' en haut à droite.")
         audio_f, thumb_f = None, None
         for f in os.listdir(self.temp_dir):
             fp = os.path.join(self.temp_dir, f)
