@@ -2,6 +2,7 @@
   <img src="concertsplitter.png" alt="Logo ConcertSplitter" width="96" height="96">
   <h1>🎵 ConcertSplitter</h1>
   <p>Application de bureau Linux (GTK 3) pour télécharger des concerts en replay et les découper automatiquement en pistes audio avec pochette et métadonnées.</p>
+  <p>Application construite avec l'aide de l'IA Gemini (Google).</p>
 </div>
 
 <p align="center">
