@@ -18,14 +18,18 @@ source build_env/bin/activate
 pip install --upgrade pip -q
 pip install pyinstaller -q
 
-echo "=== 2. Compilation du binaire avec PyInstaller ==="
-pyinstaller --onefile --windowed --name "$APP_NAME" "$SCRIPT_PY"
+echo "=== 2. Compilation du binaire avec PyInstaller (--onedir) ==="
+pyinstaller --onedir --windowed --name "$APP_NAME" "$SCRIPT_PY"
 deactivate
 
-echo "=== 3. Préparation de la structure AppDir ==="
+echo "=== 3. Allègement (suppression des 1,2 Go de thèmes/icônes redondants) ==="
+rm -rf "dist/${APP_NAME}/_internal/share/icons"
+rm -rf "dist/${APP_NAME}/_internal/share/themes"
+
+echo "=== 4. Préparation de la structure AppDir ==="
 rm -rf "${APP_NAME}.AppDir"
-mkdir -p "${APP_NAME}.AppDir/usr/bin"
-cp "dist/${APP_NAME}" "${APP_NAME}.AppDir/usr/bin/"
+mkdir -p "${APP_NAME}.AppDir/usr"
+cp -r "dist/${APP_NAME}" "${APP_NAME}.AppDir/usr/bin"
 
 cat << 'APP_EOF' > "${APP_NAME}.AppDir/AppRun"
 #!/bin/sh
@@ -44,15 +48,12 @@ Icon=concertsplitter
 Categories=AudioVideo;Audio;
 DESK_EOF
 
-# Intégration de l'icône personnalisée
 if [ -f "$ICON_PNG" ]; then
     cp "$ICON_PNG" "${APP_NAME}.AppDir/concertsplitter.png"
     cp "$ICON_PNG" "${APP_NAME}.AppDir/usr/bin/concertsplitter.png"
-else
-    echo "⚠️ Attention : '$ICON_PNG' introuvable, l'AppImage n'aura pas d'icône personnalisée."
 fi
 
-echo "=== 4. Récupération de appimagetool ==="
+echo "=== 5. Récupération de appimagetool ==="
 TOOL="appimagetool-${ARCH}.AppImage"
 URL_HOST="https://github.com"
 URL_PATH="/AppImage/appimagetool/releases/download/continuous/${TOOL}"
@@ -61,12 +62,13 @@ if [ ! -f "$TOOL" ]; then
     chmod +x "$TOOL"
 fi
 
-echo "=== 5. Génération de l'AppImage finale ==="
+echo "=== 6. Génération de l'AppImage finale ==="
 rm -f "${APP_NAME}-${ARCH}.AppImage"
 ARCH="$ARCH" ./"$TOOL" --appimage-extract-and-run "${APP_NAME}.AppDir" "${APP_NAME}-${ARCH}.AppImage"
 
-echo "=== 6. Nettoyage des fichiers temporaires ==="
+echo "=== 7. Nettoyage des fichiers temporaires ==="
 rm -rf build dist build_env "${APP_NAME}.spec" "${APP_NAME}.AppDir" "$TOOL"
 
 echo ""
-echo "🎉 Succès ! Votre paquet autonome avec icône est prêt : ${APP_NAME}-${ARCH}.AppImage"
+ls -lh "${APP_NAME}-${ARCH}.AppImage"
+echo "🎉 Succès ! Votre paquet autonome allégé est prêt."
