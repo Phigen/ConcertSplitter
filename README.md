@@ -1,7 +1,7 @@
 <div align="center">
   <img src="concertsplitter.png" alt="Logo ConcertSplitter" width="96" height="96">
   <h1>🎵 ConcertSplitter</h1>
-  <p>Application de bureau Linux (GTK 3) au design moderne avec onde sonore interactive pour télécharger des concerts en replay et les découper automatiquement en pistes audio avec pochette et métadonnées.</p>
+  <p>Application de bureau Linux (GTK 3) au design moderne avec onde sonore interactive pour télécharger des concerts en replay et les découper automatiquement ou manuellement en pistes audio avec pochette et métadonnées.</p>
 </div>
 
 <p align="center">
@@ -9,23 +9,27 @@
 </p>
 
 ## 💡 Pourquoi ConcertSplitter ?
-Transformer un concert diffusé en replay (Arte Concert, France.tv, YouTube...) en un véritable album audio nécessite habituellement de jongler entre **3 ou 4 outils différents** : un téléchargeur vidéo, un éditeur audio comme Audacity pour repérer les silences et découper les morceaux, puis un gestionnaire de tags comme Kid3 pour nommer les pistes et ajouter la pochette.
+Transformer un concert ou une émission musicale diffusée en replay (Arte Concert, France.tv, Taratata, YouTube...) en un véritable album audio nécessite habituellement de jongler entre **3 ou 4 outils différents** : un téléchargeur vidéo, un éditeur audio comme Audacity pour repérer les silences et découper les morceaux, puis un gestionnaire de tags comme Kid3 pour nommer les pistes et ajouter la pochette.
 
-**ConcertSplitter réunit tout ce flux en une seule fenêtre native Linux :** vous collez le lien, vous visualisez les silences sur l'onde sonore, vous ajustez les coupures à l'oreille, vous appliquez une pochette carrée et vous obtenez directement un dossier prêt pour votre lecteur audio ou votre autoradio.
+**ConcertSplitter réunit tout ce flux en une seule fenêtre native Linux :** vous collez le lien (ou ouvrez un fichier local), vous visualisez les silences et les discours sur l'onde sonore, vous ajustez ou découpez les pistes directement à la souris, vous appliquez une pochette carrée et vous obtenez un dossier prêt pour votre lecteur audio ou votre autoradio.
 
 ## ✨ Fonctionnalités
-- **Interface moderne en vue scindée (Split-View) :** Panneau latéral dédié aux réglages (source, méthode de découpage, pochette, tags) et large espace de travail panoramique adaptatif (fenêtré ou plein écran).
-- **Onde sonore interactive & Zoom piste :**
-  - Visualisation en temps réel de l'amplitude sonore de tout le concert avec repères verticaux de découpe pour repérer instantanément les silences et les applaudissements.
-  - **Navigation et découpe directe à la souris :** Simple clic pour sélectionner une piste, double-clic pour la couper en deux à l'endroit exact du curseur.
-  - **Mode `🔍 Zoom piste` :** Agrandissement instantané autour de la piste sélectionnée (`±10 s`) pour un calage au pixel près.
-- **Téléchargement & Maintenance autonome :** Télécharge automatiquement `yt-dlp` et `FFmpeg` au premier lancement sans configuration manuelle. En cas de blocage d'une plateforme, un bouton de réparation du moteur apparaît automatiquement.
-- **Découpage intelligent :** Par chapitres intégrés ou par détection de silences (avec réglage du seuil et de la durée minimale des morceaux).
-- **Édition & Calage chirurgical :**
-  - **Édition directe des horaires (`Début` / `Fin`) :** Double-cliquez sur n'importe quel minutage dans le tableau pour le modifier au clavier (`MM:SS` ou `HH:MM:SS`), ou utilisez les boutons **`-1s` / `+1s`**.
-  - **Outil Scinder (`✂️ Scinder`) :** Coupez facilement une piste en deux morceaux avec curseur visuel et pré-écoute **Avant / Après (5 s)**.
-  - **Pré-écoute audio instantanée :** Écoutez le **début (8 s)** ou la **fin (5 s)** de chaque piste avant l'exportation.
-  - Renommage par double-clic, importation d'une tracklist par copier-coller, fusion de segments consécutifs et suppression des pistes indésirables.
+- **Interface moderne en vue scindée (Split-View) :** Panneau latéral dédié aux réglages (source, méthode de découpage, pochette, tags) et large espace de travail panoramique adaptatif (mode fenêtré et plein écran).
+- **Onde sonore haute précision & Édition directe à la souris :**
+  - Visualisation détaillée de l'amplitude sonore de tout le concert (jusqu'à 12 000 points d'échantillonnage) avec repères verticaux de découpe pour repérer instantanément les silences, jingles et discours.
+  - **Simple clic gauche :** Sélectionne la piste correspondante dans le tableau.
+  - **Double-clic gauche :** Scinde la piste en deux à l'endroit exact du curseur (numérotation automatique propre `Piste 01`, `Piste 02`...).
+  - **Clic droit :** Supprime instantanément le segment sous le curseur (idéal pour retirer les interviews, discours ou applaudissements).
+  - **Mode `🔍 Zoom piste` :** Agrandissement haute finesse autour de la piste sélectionnée (`±10 s`) pour un calage chirurgical.
+- **Historique d'annulation (`↩ Annuler` / `Ctrl + Z`) :** Revenez en arrière à tout moment (jusqu'à 30 opérations) en cas de coupure ou de suppression involontaire.
+- **Découpage automatique ou manuel :**
+  - Par chapitres intégrés (bascule automatiquement en mode découpage manuel sur l'onde si la vidéo n'a pas de chapitres).
+  - Par détection de silences (avec réglage du seuil en dB, de la durée de silence et de la durée minimale des morceaux).
+- **Téléchargement, Maintenance & Contrôle :** Télécharge automatiquement `yt-dlp` et `FFmpeg` au premier lancement sans configuration manuelle. Bouton **« ⏹ Arrêter l'analyse »** pour interrompre immédiatement le traitement sur un très gros fichier, et bouton de réparation du moteur en cas de blocage d'une plateforme.
+- **Édition fine & Pré-écoute audio :**
+  - Modification directe des horaires (`Début` / `Fin`) par double-clic (`MM:SS` ou `HH:MM:SS`) ou via les boutons **`-1s` / `+1s`**.
+  - Outil **`✂️ Scinder`** avec curseur visuel et pré-écoute **Avant / Après (5 s)**, plus pré-écoute du **début (8 s)** et de la **fin (5 s)** de chaque piste.
+  - Renommage par double-clic, importation d'une tracklist par copier-coller et fusion de segments consécutifs.
 - **Pochette d'album (1:1) :** Récupération automatique de la vignette vidéo, recherche de pochettes officielles en ligne, collage direct depuis le presse-papiers ou sélection d'un fichier local (recadrage carré `800×800 px` intégré).
 - **Traitement audio & Tags :** Fondu doux en début/fin de piste (`0,5 s`), normalisation du volume (EBU R128), export en MP3, FLAC, M4A ou Opus avec tags complets (Artiste, Album, Année, Piste).
 
