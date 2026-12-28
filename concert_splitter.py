@@ -1,4 +1,4 @@
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 
 import array
 import cairo
@@ -13,6 +13,7 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+import time
 import threading
 import urllib.parse
 import urllib.request
@@ -105,9 +106,15 @@ class ConcertSplitterWindow(Gtk.Window):
         self.detected_segments = []
         self.undo_stack = []
         self.waveform_peaks = []
+        self.last_wave_click_time = None
         self.selected_track_idx = -1
         self.wave_zoom_mode = False
+        self.dragging_edge = None
+        self.hover_edge = None
         self.preview_process = None
+        self.playback_position = None
+        self.playback_timer_id = None
+        self.last_wave_click_time = None
         self.active_process = None
         self.cancel_requested = False
         self.preview_temp_file = None
@@ -318,8 +325,16 @@ class ConcertSplitterWindow(Gtk.Window):
         self.wave_eventbox = Gtk.EventBox()
         self.wave_eventbox.set_size_request(100, 76)
         self.wave_eventbox.set_hexpand(True)
-        self.wave_eventbox.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.wave_eventbox.add_events(
+            Gdk.EventMask.BUTTON_PRESS_MASK
+            | Gdk.EventMask.BUTTON_RELEASE_MASK
+            | Gdk.EventMask.POINTER_MOTION_MASK
+            | Gdk.EventMask.LEAVE_NOTIFY_MASK
+        )
         self.wave_eventbox.connect("button-press-event", self.on_wave_clicked)
+        self.wave_eventbox.connect("button-release-event", self.on_wave_released)
+        self.wave_eventbox.connect("motion-notify-event", self.on_wave_motion)
+        self.wave_eventbox.connect("leave-notify-event", self.on_wave_leave)
         self.wave_eventbox.connect("size-allocate", self.on_wave_resized)
         self.wave_eventbox.set_tooltip_text("Clic gauche : sélectionner • Double-clic : scinder • Clic droit : supprimer ce passage")
 
@@ -380,6 +395,12 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_preview_end.set_sensitive(False)
         self.btn_preview_end.connect("clicked", lambda w: self.on_preview_audio_clicked(w, mode="end"))
         box_tools_row1.pack_start(self.btn_preview_end, False, False, 0)
+
+        self.btn_preview_cursor = Gtk.Button(label="▶ Curseur (8s)")
+        self.btn_preview_cursor.set_tooltip_text("Écouter 8s à partir du dernier clic sur l'onde sonore (ou clic milieu sur l'onde)")
+        self.btn_preview_cursor.set_sensitive(False)
+        self.btn_preview_cursor.connect("clicked", lambda w: self.on_preview_audio_clicked(w, mode="cursor"))
+        box_tools_row1.pack_start(self.btn_preview_cursor, False, False, 0)
 
         box_nudge = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         box_tools_row1.pack_start(box_nudge, False, False, 6)
@@ -606,19 +627,117 @@ class ConcertSplitterWindow(Gtk.Window):
                     ctx.rectangle(x, cy - bar_h / 2.0, bar_w, bar_h)
                     ctx.fill()
 
-            # Repères verticaux rouges de découpe
-            ctx.set_line_width(1.5)
+            # Repères verticaux rouges de découpe (plus épais si survolés/déplacés)
             for idx, (s, e, _) in enumerate(self.detected_segments):
-                for t_edge in (s, e):
+                for edge_name, t_edge in (("start", s), ("end", e)):
                     if v_start <= t_edge <= v_end:
                         xe = time_to_x(t_edge)
-                        ctx.set_source_rgb(0.96, 0.35, 0.35)
+                        is_active_edge = (idx == self.selected_track_idx and (self.dragging_edge == edge_name or self.hover_edge == edge_name))
+                        ctx.set_line_width(3.0 if is_active_edge else 1.5)
+                        if is_active_edge:
+                            ctx.set_source_rgb(1.0, 0.80, 0.20)
+                        else:
+                            ctx.set_source_rgb(0.96, 0.35, 0.35)
                         ctx.move_to(xe, 0)
                         ctx.line_to(xe, h)
                         ctx.stroke()
 
+            # Repère fixe du dernier clic sur l'onde sonore (blanc/ambre)
+            if self.last_wave_click_time is not None and v_start <= self.last_wave_click_time <= v_end:
+                xc = time_to_x(self.last_wave_click_time)
+                ctx.set_source_rgba(1.0, 0.85, 0.35, 0.90)
+                ctx.set_line_width(1.5)
+                ctx.set_dash([4.0, 3.0])
+                ctx.move_to(xc, 0)
+                ctx.line_to(xc, h)
+                ctx.stroke()
+                ctx.set_dash([])
+
+                # Petit losange en haut du repère de clic
+                ctx.move_to(xc, 0)
+                ctx.line_to(xc + 4, 5)
+                ctx.line_to(xc, 10)
+                ctx.line_to(xc - 4, 5)
+                ctx.close_path()
+                ctx.fill()
+
+            # Curseur de lecture animé en temps réel (vert émeraude)
+            if self.playback_position is not None and v_start <= self.playback_position <= v_end:
+                xp = time_to_x(self.playback_position)
+                ctx.set_source_rgb(0.18, 0.85, 0.45)
+                ctx.set_line_width(2.2)
+                ctx.move_to(xp, 0)
+                ctx.line_to(xp, h)
+                ctx.stroke()
+
+                # Petit triangle indicateur en haut du curseur
+                ctx.move_to(xp - 5, 0)
+                ctx.line_to(xp + 5, 0)
+                ctx.line_to(xp, 7)
+                ctx.close_path()
+                ctx.fill()
+
         pb = Gdk.pixbuf_get_from_surface(surface, 0, 0, w, h)
         self.wave_image.set_from_pixbuf(pb)
+
+    def _detect_edge_near_x(self, x_pos, width):
+        if not (0 <= self.selected_track_idx < len(self.detected_segments)) or self.total_duration <= 0:
+            return None
+        v_start, v_end = self._get_visible_time_range()
+        v_dur = max(0.1, v_end - v_start)
+        s, e, _ = self.detected_segments[self.selected_track_idx]
+        xs = ((s - v_start) / v_dur) * width
+        xe = ((e - v_start) / v_dur) * width
+        if abs(x_pos - xs) <= 8:
+            return "start"
+        if abs(x_pos - xe) <= 8:
+            return "end"
+        return None
+
+    def on_wave_leave(self, widget, event):
+        if not self.dragging_edge:
+            self.hover_edge = None
+            win = widget.get_window()
+            if win:
+                win.set_cursor(None)
+            self.refresh_waveform_image()
+
+    def on_wave_motion(self, widget, event):
+        if not self.detected_segments or self.total_duration <= 0:
+            return
+        w = widget.get_allocated_width()
+        win = widget.get_window()
+
+        if self.dragging_edge and 0 <= self.selected_track_idx < len(self.detected_segments):
+            v_start, v_end = self._get_visible_time_range()
+            new_t = max(0.0, min(self.total_duration, v_start + (event.x / w) * (v_end - v_start)))
+            idx = self.selected_track_idx
+            s, e, title = self.detected_segments[idx]
+            if self.dragging_edge == "start":
+                min_s = self.detected_segments[idx - 1][1] if idx > 0 else 0.0
+                s = min(e - 1.0, max(min_s, new_t))
+            else:
+                max_e = self.detected_segments[idx + 1][0] if idx + 1 < len(self.detected_segments) else self.total_duration
+                e = max(s + 1.0, min(max_e, new_t))
+            self.detected_segments[idx] = (s, e, title)
+            self.liststore[idx][2] = self.format_time(s)
+            self.liststore[idx][3] = self.format_time(e)
+            self.liststore[idx][4] = self.format_time(e - s)
+            self.refresh_waveform_image()
+            return
+
+        edge = self._detect_edge_near_x(event.x, w)
+        if edge != self.hover_edge:
+            self.hover_edge = edge
+            if win:
+                cursor = Gdk.Cursor.new_from_name(Gdk.Display.get_default(), "ew-resize") if edge else None
+                win.set_cursor(cursor)
+            self.refresh_waveform_image()
+
+    def on_wave_released(self, widget, event):
+        if self.dragging_edge:
+            self.dragging_edge = None
+            self.refresh_waveform_image()
 
     def on_wave_clicked(self, widget, event):
         if not self.detected_segments or self.total_duration <= 0:
@@ -626,6 +745,53 @@ class ConcertSplitterWindow(Gtk.Window):
         w = widget.get_allocated_width()
         v_start, v_end = self._get_visible_time_range()
         click_time = max(v_start, min(v_end, v_start + (event.x / w) * (v_end - v_start)))
+
+        # Double-clic gauche (prioritaire, y compris en mode Zoom)
+        if event.button == 1 and event.type == Gdk.EventType._2BUTTON_PRESS:
+            self.dragging_edge = None
+            for idx, (s, e, title) in enumerate(self.detected_segments):
+                if s + 0.5 < click_time < e - 0.5:
+                    self.save_undo_state()
+                    clean_base = re.sub(r"^\d+\s*-\s*", "", title).strip()
+                    clean_base = re.sub(r"(?:\s*\(Partie\s*\d+\))+", "", clean_base).strip()
+                    if re.match(r"^Piste\s*\d+$", clean_base, re.IGNORECASE):
+                        part1 = (s, click_time, f"Piste {idx+1:02d}")
+                        part2 = (click_time, e, f"Piste {idx+2:02d}")
+                    else:
+                        part1 = (s, click_time, f"{idx+1:02d} - {clean_base} (Partie 1)")
+                        part2 = (click_time, e, f"{idx+2:02d} - {clean_base} (Partie 2)")
+                    new_list = self.detected_segments[:idx] + [part1, part2] + self.detected_segments[idx+1:]
+                    self.detected_segments = self._renumber_segments(new_list)
+                    self.selected_track_idx = idx
+                    self._populate_tree(self.detected_segments, self.total_duration)
+                    self.set_buttons_sensitive(True)
+                    return
+            # Double-clic dans une zone vide : créer une nouvelle piste dans cet espace
+            gap_start, gap_end, insert_pos = 0.0, self.total_duration, len(self.detected_segments)
+            for idx, (s, e, _) in enumerate(self.detected_segments):
+                if click_time < s:
+                    gap_end = s
+                    insert_pos = idx
+                    break
+                gap_start = e
+            if gap_end - gap_start >= 1.0:
+                self.save_undo_state()
+                new_seg = (gap_start, gap_end, f"Piste {insert_pos+1:02d}")
+                new_list = self.detected_segments[:insert_pos] + [new_seg] + self.detected_segments[insert_pos:]
+                self.detected_segments = self._renumber_segments(new_list)
+                self.selected_track_idx = insert_pos
+                self._populate_tree(self.detected_segments, self.total_duration)
+                self.set_buttons_sensitive(True)
+            return
+
+        # Clic gauche près d'un repère de la piste sélectionnée : démarrer le déplacement manuel
+        if event.button == 1 and event.type == Gdk.EventType.BUTTON_PRESS:
+            edge = self._detect_edge_near_x(event.x, w)
+            if edge:
+                self.save_undo_state()
+                self.dragging_edge = edge
+                self.refresh_waveform_image()
+                return
 
         # Clic droit : supprimer directement le segment (ex. discours / interview)
         if event.button == 3 and event.type == Gdk.EventType.BUTTON_PRESS:
@@ -638,34 +804,47 @@ class ConcertSplitterWindow(Gtk.Window):
                     self._populate_tree(self.detected_segments, self.total_duration)
                     self.set_buttons_sensitive(True)
                     return
+            # Double-clic dans une zone vide : créer une nouvelle piste dans cet espace
+            gap_start, gap_end, insert_pos = 0.0, self.total_duration, len(self.detected_segments)
+            for idx, (s, e, _) in enumerate(self.detected_segments):
+                if click_time < s:
+                    gap_end = s
+                    insert_pos = idx
+                    break
+                gap_start = e
+            if gap_end - gap_start >= 2.0:
+                self.save_undo_state()
+                new_seg = (gap_start, gap_end, f"Piste {insert_pos+1:02d}")
+                new_list = self.detected_segments[:insert_pos] + [new_seg] + self.detected_segments[insert_pos:]
+                self.detected_segments = self._renumber_segments(new_list)
+                self._populate_tree(self.detected_segments, self.total_duration)
+                self.set_buttons_sensitive(True)
+                return
 
-        # Double-clic : scinder la piste directement à l'endroit du clic
-        if event.button == 1 and event.type == Gdk.EventType._2BUTTON_PRESS:
-            for idx, (s, e, title) in enumerate(self.detected_segments):
-                if s + 2.0 < click_time < e - 2.0:
-                    self.save_undo_state()
-                    clean_base = re.sub(r"^\d+\s*-\s*", "", title).strip()
-                    clean_base = re.sub(r"(?:\s*\(Partie\s*\d+\))+", "", clean_base).strip()
-                    if re.match(r"^Piste\s*\d+$", clean_base, re.IGNORECASE):
-                        part1 = (s, click_time, f"Piste {idx+1:02d}")
-                        part2 = (click_time, e, f"Piste {idx+2:02d}")
-                    else:
-                        part1 = (s, click_time, f"{idx+1:02d} - {clean_base} (Partie 1)")
-                        part2 = (click_time, e, f"{idx+2:02d} - {clean_base} (Partie 2)")
-                    new_list = self.detected_segments[:idx] + [part1, part2] + self.detected_segments[idx+1:]
-                    self.detected_segments = self._renumber_segments(new_list)
-                    self._populate_tree(self.detected_segments, self.total_duration)
-                    self.set_buttons_sensitive(True)
-                    return
+        # Mémoriser et afficher immédiatement le repère cliqué sur l'onde sonore
+        self.last_wave_click_time = click_time
+        if hasattr(self, "btn_preview_cursor"):
+            self.btn_preview_cursor.set_sensitive(True)
+        self.refresh_waveform_image()
 
-        # Simple clic : sélectionner la piste correspondante dans le tableau
+        # Clic milieu (molette) : écouter 8s directement à cet endroit de l'onde
+        if event.button == 2 and event.type == Gdk.EventType.BUTTON_PRESS:
+            self.on_preview_audio_clicked(None, mode="cursor")
+            return
+
+        # En mode Zoom, conserver la piste et le zoom actifs lors d'un clic de repérage
+        if self.wave_zoom_mode:
+            return
+
+        # Simple clic gauche : sélectionner la piste correspondante dans le tableau
         for idx, (s, e, _) in enumerate(self.detected_segments):
             if s <= click_time <= e:
-                sel = self.treeview.get_selection()
-                sel.unselect_all()
-                path = Gtk.TreePath.new_from_indices([idx])
-                sel.select_path(path)
-                self.treeview.scroll_to_cell(path, None, False, 0, 0)
+                if idx != self.selected_track_idx:
+                    sel = self.treeview.get_selection()
+                    sel.unselect_all()
+                    path = Gtk.TreePath.new_from_indices([idx])
+                    sel.select_path(path)
+                    self.treeview.scroll_to_cell(path, None, False, 0, 0)
                 break
 
     # --- RECHERCHE DE POCHETTE EN LIGNE (ITUNES + GOOGLE IMAGES) ---
@@ -781,7 +960,14 @@ class ConcertSplitterWindow(Gtk.Window):
                     self.show_error(f"Impossible de télécharger l'image : {e}")
         dialog.destroy()
 
-    # --- PRÉ-ÉCOUTE AUDIO ---
+    # --- PRÉ-ÉCOUTE AUDIO AVEC CURSEUR ANIMÉ ---
+    def _stop_playback_timer(self):
+        if self.playback_timer_id is not None:
+            GLib.source_remove(self.playback_timer_id)
+            self.playback_timer_id = None
+        self.playback_position = None
+        self.refresh_waveform_image()
+
     def stop_audio_preview(self):
         if self.preview_process and self.preview_process.poll() is None:
             self.preview_process.terminate()
@@ -790,24 +976,36 @@ class ConcertSplitterWindow(Gtk.Window):
             except Exception:
                 self.preview_process.kill()
         self.preview_process = None
-        self.active_process = None
-        self.cancel_requested = False
         if self.preview_temp_file and os.path.exists(self.preview_temp_file):
             try:
                 os.remove(self.preview_temp_file)
             except Exception:
                 pass
         self.preview_temp_file = None
+        GLib.idle_add(self._stop_playback_timer)
         GLib.idle_add(self.btn_preview_audio.set_label, "▶ Début (8s)")
         GLib.idle_add(self.btn_preview_end.set_label, "▶ Fin (5s)")
+        if hasattr(self, "btn_preview_cursor"):
+            GLib.idle_add(self.btn_preview_cursor.set_label, "▶ Curseur (8s)")
 
     def on_preview_audio_clicked(self, widget, mode="start"):
         if self.preview_process and self.preview_process.poll() is None:
             self.stop_audio_preview()
             return
+        if not self.current_target_file:
+            return
+
+        if mode == "cursor" and self.last_wave_click_time is not None:
+            play_start = self.last_wave_click_time
+            duration = min(8.0, max(0.5, self.total_duration - play_start))
+            if hasattr(self, "btn_preview_cursor"):
+                self.btn_preview_cursor.set_label("⏹ Stop")
+            threading.Thread(target=self._run_audio_preview, args=(play_start, duration), daemon=True).start()
+            return
+
         selection = self.treeview.get_selection()
         _, paths = selection.get_selected_rows()
-        if len(paths) != 1 or not self.current_target_file:
+        if len(paths) != 1:
             return
         idx = int(paths[0].to_string())
         start, end, _ = self.detected_segments[idx]
@@ -835,6 +1033,27 @@ class ConcertSplitterWindow(Gtk.Window):
             if not player_cmd:
                 self.show_error("Aucun lecteur audio CLI (paplay/aplay) détecté.")
                 return
+
+            t0 = time.monotonic()
+
+            def tick_cursor():
+                if self.preview_process is None or self.preview_process.poll() is not None:
+                    self.playback_timer_id = None
+                    self.playback_position = None
+                    self.refresh_waveform_image()
+                    return False
+                elapsed = time.monotonic() - t0
+                self.playback_position = min(start + duration, start + elapsed)
+                self.refresh_waveform_image()
+                return True
+
+            def start_anim():
+                if self.playback_timer_id is not None:
+                    GLib.source_remove(self.playback_timer_id)
+                self.playback_position = start
+                self.playback_timer_id = GLib.timeout_add(40, tick_cursor)
+
+            GLib.idle_add(start_anim)
             self.preview_process = subprocess.Popen(player_cmd)
             self.preview_process.wait()
         except Exception as e:
@@ -1356,8 +1575,11 @@ class ConcertSplitterWindow(Gtk.Window):
         self.detected_segments = []
         self.undo_stack = []
         self.waveform_peaks = []
+        self.last_wave_click_time = None
         self.selected_track_idx = -1
         self.wave_zoom_mode = False
+        self.dragging_edge = None
+        self.hover_edge = None
         self.set_buttons_sensitive(False)
         threading.Thread(target=self.run_analysis, daemon=True).start()
 
