@@ -1,27 +1,28 @@
 <div align="center">
   <img src="concertsplitter.png" alt="Logo ConcertSplitter" width="96" height="96">
   <h1>🎵 ConcertSplitter</h1>
-  <p>Application de bureau Linux (GTK 3) au design moderne avec onde sonore interactive pour télécharger des concerts en replay et les découper automatiquement ou manuellement en pistes audio avec pochette et métadonnées.</p>
+  <p>Application de bureau Linux (GTK 3) au design moderne avec onde sonore interactive et curseur de lecture animé pour télécharger des concerts en replay et les découper automatiquement ou manuellement en pistes audio avec pochette et métadonnées.</p>
 </div>
 
 <p align="center">
-  <img src="screenshot.png" alt="Aperçu de ConcertSplitter v2.0.0" width="850">
+  <img src="screenshot.png" alt="Aperçu de ConcertSplitter v2.1.0" width="850">
 </p>
 
 ## 💡 Pourquoi ConcertSplitter ?
-Transformer un concert ou une émission musicale diffusée en replay (Arte Concert, France.tv, YouTube...) en un véritable album audio nécessite habituellement de jongler entre **3 ou 4 outils différents** : un téléchargeur vidéo, un éditeur audio comme Audacity pour repérer les silences et découper les morceaux, puis un gestionnaire de tags comme Kid3 pour nommer les pistes et ajouter la pochette.
+Transformer un concert ou une émission musicale diffusée en replay (Arte Concert, France.tv, Taratata, YouTube...) en un véritable album audio nécessite habituellement de jongler entre **3 ou 4 outils différents** : un téléchargeur vidéo, un éditeur audio comme Audacity pour repérer les silences et découper les morceaux, puis un gestionnaire de tags comme Kid3 pour nommer les pistes et ajouter la pochette.
 
-**ConcertSplitter réunit tout ce flux en une seule fenêtre native Linux :** vous collez le lien (ou ouvrez un fichier local), vous visualisez les silences et les discours sur l'onde sonore, vous ajustez ou découpez les pistes directement à la souris, vous appliquez une pochette carrée et vous obtenez un dossier prêt pour votre lecteur audio ou votre autoradio.
+**ConcertSplitter réunit tout ce flux en une seule fenêtre native Linux :** vous collez le lien (ou ouvrez un fichier local), vous visualisez les silences et les discours sur l'onde sonore, vous écoutez et placez vos repères directement à la souris, vous appliquez une pochette carrée et vous obtenez un dossier prêt pour votre lecteur audio ou votre autoradio.
 
 ## ✨ Fonctionnalités
 - **Interface moderne en vue scindée (Split-View) :** Panneau latéral dédié aux réglages (source, méthode de découpage, pochette, tags) et large espace de travail panoramique adaptatif (mode fenêtré et plein écran).
-- **Onde sonore haute précision & Édition directe à la souris :**
+- **Onde sonore haute précision, Curseur animé & Édition à la souris :**
   - Visualisation détaillée de l'amplitude sonore de tout le concert (jusqu'à 12 000 points d'échantillonnage) avec repères verticaux de découpe pour repérer instantanément les silences, jingles et discours.
-  - **Simple clic gauche :** Sélectionne la piste correspondante dans le tableau.
-  - **Double-clic gauche :** Scinde la piste en deux à l'endroit exact du curseur (numérotation automatique propre `Piste 01`, `Piste 02`...).
+  - **Repère visuel & Curseur de lecture animé en temps réel :** Un simple clic pose un repère doré sur l'onde ; le bouton **`▶ Curseur (8s)`** (ou un clic molette) lance l'écoute depuis ce point avec un curseur vert émeraude qui défile au rythme de la musique.
+  - **Glisser-déposer des bordures :** Déplacez manuellement les limites de début et de fin d'une piste directement sur l'onde sonore (avec butée anti-chevauchement et mise à jour en direct des horaires et tags).
+  - **Double-clic gauche :** Scinde la piste en deux à l'endroit exact du curseur (numérotation automatique propre `Piste 01`, `Piste 02`...), ou recrée une piste dans une zone vide.
   - **Clic droit :** Supprime instantanément le segment sous le curseur (idéal pour retirer les interviews, discours ou applaudissements).
-  - **Mode `🔍 Zoom piste` :** Agrandissement haute finesse autour de la piste sélectionnée (`±10 s`) pour un calage chirurgical.
-- **Historique d'annulation (`↩ Annuler` / `Ctrl + Z`) :** Revenez en arrière à tout moment (jusqu'à 30 opérations) en cas de coupure ou de suppression involontaire.
+  - **Mode `🔍 Zoom piste` :** Agrandissement haute finesse autour de la piste sélectionnée (`±10 s`), verrouillé pendant vos clics de repérage et d'écoute pour un calage chirurgical.
+- **Historique d'annulation (`↩ Annuler` / `Ctrl + Z`) :** Revenez en arrière à tout moment (jusqu'à 30 opérations) en cas de coupure, déplacement ou suppression involontaire.
 - **Découpage automatique ou manuel :**
   - Par chapitres intégrés (bascule automatiquement en mode découpage manuel sur l'onde si la vidéo n'a pas de chapitres).
   - Par détection de silences (avec réglage du seuil en dB, de la durée de silence et de la durée minimale des morceaux).
@@ -45,8 +46,8 @@ Transformer un concert ou une émission musicale diffusée en replay (Arte Conce
   * **Fedora** 40 ou plus récent / **Arch Linux**
 
 ### Étapes d'installation
-1. Téléchargez le fichier **`ConcertSplitter-2.0.0-x86_64.AppImage`** (~34 Mo) dans l'onglet **[Releases](../../releases)**.
-2. Faites un clic droit sur le fichier > **Propriétés** > **Permissions** > cochez **Autoriser l'exécution du fichier comme un programme** (ou via le terminal : `chmod +x ConcertSplitter-2.0.0-x86_64.AppImage`).
+1. Téléchargez le fichier **`ConcertSplitter-2.1.0-x86_64.AppImage`** (~34 Mo) dans l'onglet **[Releases](../../releases)**.
+2. Faites un clic droit sur le fichier > **Propriétés** > **Permissions** > cochez **Autoriser l'exécution du fichier comme un programme** (ou via le terminal : `chmod +x ConcertSplitter-2.1.0-x86_64.AppImage`).
 3. Double-cliquez sur le fichier pour lancer l'application.
 
 ## 🛠️ Compiler soi-même l'AppImage
@@ -71,4 +72,3 @@ Lancez ensuite la compilation :
 chmod +x build_appimage.sh
 ./build_appimage.sh
 ```
-
