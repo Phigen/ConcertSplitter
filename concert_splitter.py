@@ -18,7 +18,6 @@ import threading
 import urllib.parse
 import urllib.request
 import webbrowser
-import zipfile
 
 import gi
 gi.require_version("Gtk", "3.0")
@@ -114,7 +113,6 @@ class ConcertSplitterWindow(Gtk.Window):
         self.preview_process = None
         self.playback_position = None
         self.playback_timer_id = None
-        self.last_wave_click_time = None
         self.active_process = None
         self.cancel_requested = False
         self.preview_temp_file = None
@@ -804,22 +802,6 @@ class ConcertSplitterWindow(Gtk.Window):
                     self._populate_tree(self.detected_segments, self.total_duration)
                     self.set_buttons_sensitive(True)
                     return
-            # Double-clic dans une zone vide : créer une nouvelle piste dans cet espace
-            gap_start, gap_end, insert_pos = 0.0, self.total_duration, len(self.detected_segments)
-            for idx, (s, e, _) in enumerate(self.detected_segments):
-                if click_time < s:
-                    gap_end = s
-                    insert_pos = idx
-                    break
-                gap_start = e
-            if gap_end - gap_start >= 2.0:
-                self.save_undo_state()
-                new_seg = (gap_start, gap_end, f"Piste {insert_pos+1:02d}")
-                new_list = self.detected_segments[:insert_pos] + [new_seg] + self.detected_segments[insert_pos:]
-                self.detected_segments = self._renumber_segments(new_list)
-                self._populate_tree(self.detected_segments, self.total_duration)
-                self.set_buttons_sensitive(True)
-                return
 
         # Mémoriser et afficher immédiatement le repère cliqué sur l'onde sonore
         self.last_wave_click_time = click_time
