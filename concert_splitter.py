@@ -977,7 +977,9 @@ class ConcertSplitterWindow(Gtk.Window):
         if not self.current_target_file:
             return
 
-        if mode == "cursor" and self.last_wave_click_time is not None:
+        if mode == "cursor":
+            if self.last_wave_click_time is None:
+                return
             play_start = self.last_wave_click_time
             duration = min(8.0, max(0.5, self.total_duration - play_start))
             if hasattr(self, "btn_preview_cursor"):
@@ -1049,7 +1051,11 @@ class ConcertSplitterWindow(Gtk.Window):
         if not all(p.isdigit() for p in parts) or len(parts) not in (2, 3):
             raise ValueError("Format attendu : MM:SS ou HH:MM:SS")
         if len(parts) == 2:
+            if int(parts[1]) >= 60:
+                raise ValueError("Les secondes doivent être comprises entre 00 et 59.")
             return int(parts[0]) * 60 + int(parts[1])
+        if int(parts[1]) >= 60 or int(parts[2]) >= 60:
+            raise ValueError("Les minutes et les secondes doivent être comprises entre 00 et 59.")
         return int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])
 
     def on_time_edited(self, widget, path, new_text, col_id):
@@ -1427,9 +1433,10 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_paste_list.set_sensitive(s and has)
         self.btn_undo.set_sensitive(s and bool(self.undo_stack))
         self.btn_wave_zoom.set_sensitive(s and self.selected_track_idx >= 0 and bool(self.waveform_peaks))
+        self.btn_preview_cursor.set_sensitive(s and self.last_wave_click_time is not None)
         self.btn_open_folder.set_sensitive(s and bool(self.last_output_folder))
         if not s:
-            for b in (self.btn_rename, self.btn_split, self.btn_merge, self.btn_delete, self.btn_preview_audio, self.btn_preview_end, self.btn_start_minus, self.btn_start_plus, self.btn_end_minus, self.btn_end_plus):
+            for b in (self.btn_rename, self.btn_split, self.btn_merge, self.btn_delete, self.btn_preview_audio, self.btn_preview_end, self.btn_preview_cursor, self.btn_start_minus, self.btn_start_plus, self.btn_end_minus, self.btn_end_plus):
                 b.set_sensitive(False)
 
     def format_time(self, sec):
@@ -1592,6 +1599,9 @@ class ConcertSplitterWindow(Gtk.Window):
                 self.active_process = None
                 if self.cancel_requested:
                     raise InterruptedError("Analyse annulée par l'utilisateur.")
+                if p_sil.returncode != 0:
+                    detail = stderr_out.strip()
+                    raise RuntimeError(f"Échec de la détection des silences.{f' {detail}' if detail else ''}")
                 class _Res: pass
                 res = _Res()
                 res.stderr = stderr_out
