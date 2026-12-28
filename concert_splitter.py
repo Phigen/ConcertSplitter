@@ -15,10 +15,11 @@ import urllib.request
 import webbrowser
 import zipfile
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 
 import gi
 gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango
 
 class ConcertSplitterWindow(Gtk.Window):
@@ -232,7 +233,6 @@ class ConcertSplitterWindow(Gtk.Window):
 
         self.liststore = Gtk.ListStore(str, str, str, str, str)
         self.treeview = Gtk.TreeView(model=self.liststore)
-        self.treeview.set_rules_hint(True)
         self.treeview.connect("key-press-event", self.on_tree_key_press)
 
         selection = self.treeview.get_selection()
@@ -256,6 +256,9 @@ class ConcertSplitterWindow(Gtk.Window):
         for title, col_id in [("Début", 2), ("Fin", 3), ("Durée", 4)]:
             renderer = Gtk.CellRendererText()
             renderer.set_property("xalign", 0.5)
+            if col_id in (2, 3):
+                renderer.set_property("editable", True)
+                renderer.connect("edited", self.on_time_edited, col_id)
             column = Gtk.TreeViewColumn(title, renderer, text=col_id)
             column.set_min_width(85)
             self.treeview.append_column(column)
@@ -311,6 +314,12 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_paste_list.set_sensitive(False)
         self.btn_paste_list.connect("clicked", self.on_paste_list_clicked)
         box_table_tools.pack_start(self.btn_paste_list, False, False, 0)
+
+        self.btn_split = Gtk.Button(label="✂️ Scinder")
+        self.btn_split.set_tooltip_text("Couper la piste sélectionnée en deux morceaux")
+        self.btn_split.set_sensitive(False)
+        self.btn_split.connect("clicked", self.on_split_clicked)
+        box_table_tools.pack_start(self.btn_split, False, False, 0)
 
         self.btn_merge = Gtk.Button(label="Fusionner")
         self.btn_merge.set_sensitive(False)
@@ -640,6 +649,7 @@ class ConcertSplitterWindow(Gtk.Window):
         _, paths = selection.get_selected_rows()
         c = len(paths)
         self.btn_rename.set_sensitive(c == 1)
+        self.btn_split.set_sensitive(c == 1)
         self.btn_preview_audio.set_sensitive(c == 1)
         self.btn_preview_end.set_sensitive(c == 1)
         self.btn_start_minus.set_sensitive(c == 1)
@@ -649,6 +659,115 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_delete.set_sensitive(c >= 1)
         contig = c >= 2 and all(int(paths[i].to_string()) + 1 == int(paths[i+1].to_string()) for i in range(c - 1))
         self.btn_merge.set_sensitive(contig)
+
+    def parse_time(self, time_str):
+        parts = [p.strip() for p in time_str.strip().split(":")]
+        if not all(p.isdigit() for p in parts) or len(parts) not in (2, 3):
+            raise ValueError("Format attendu : MM:SS ou HH:MM:SS")
+        if len(parts) == 2:
+            return int(parts[0]) * 60 + int(parts[1])
+        return int(parts[0]) * 3600 + int(parts[1]) * 60 + int(parts[2])
+
+    def on_time_edited(self, widget, path, new_text, col_id):
+        idx = int(path)
+        start, end, title = self.detected_segments[idx]
+        try:
+            val = float(self.parse_time(new_text))
+        except ValueError as e:
+            self.show_error(str(e))
+            return
+        max_dur = self.total_duration if self.total_duration > 0 else end + 3600.0
+        if col_id == 2:
+            if val < 0 or val >= end - 1.0:
+                self.show_error("Le début doit être inférieur à la fin de la piste.")
+                return
+            start = val
+        elif col_id == 3:
+            if val <= start + 1.0 or val > max_dur:
+                self.show_error(f"La fin doit être comprise entre le début et {self.format_time(max_dur)}.")
+                return
+            end = val
+        self.detected_segments[idx] = (start, end, title)
+        self.liststore[idx][2] = self.format_time(start)
+        self.liststore[idx][3] = self.format_time(end)
+        self.liststore[idx][4] = self.format_time(end - start)
+
+    def on_split_clicked(self, widget):
+        _, paths = self.treeview.get_selection().get_selected_rows()
+        if len(paths) != 1:
+            return
+        idx = int(paths[0].to_string())
+        start, end, title = self.detected_segments[idx]
+        if (end - start) < 6.0:
+            self.show_error("Cette piste est trop courte pour être scindée.")
+            return
+        mid_default = (start + end) / 2.0
+        dialog = Gtk.Dialog(title="Scinder la piste en deux", transient_for=self, flags=0)
+        dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, "Scinder ici", Gtk.ResponseType.OK)
+        dialog.set_default_size(430, 210)
+        box = dialog.get_content_area()
+        box.set_spacing(10)
+        box.set_border_width(14)
+        lbl = Gtk.Label(label=f"Piste : {title}\nIntervalle : {self.format_time(start)} → {self.format_time(end)} (Durée : {self.format_time(end - start)})", xalign=0)
+        box.pack_start(lbl, False, False, 0)
+        hbox_input = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        box.pack_start(hbox_input, False, False, 0)
+        hbox_input.pack_start(Gtk.Label(label="Point de coupe (MM:SS ou HH:MM:SS) :"), False, False, 0)
+        entry_cut = Gtk.Entry()
+        entry_cut.set_text(self.format_time(mid_default))
+        entry_cut.set_width_chars(10)
+        hbox_input.pack_start(entry_cut, False, False, 0)
+        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, start + 2.0, end - 2.0, 1.0)
+        scale.set_value(mid_default)
+        scale.set_draw_value(False)
+        box.pack_start(scale, False, False, 0)
+        scale.connect("value-changed", lambda sc: entry_cut.set_text(self.format_time(sc.get_value())))
+        entry_cut.connect("activate", lambda e: dialog.response(Gtk.ResponseType.OK))
+
+        hbox_listen = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        box.pack_start(hbox_listen, False, False, 4)
+        btn_before = Gtk.Button(label="▶ Écouter avant (5s)")
+        btn_after = Gtk.Button(label="▶ Écouter après (5s)")
+        btn_stop_split = Gtk.Button(label="⏹ Stop")
+
+        def play_split_snippet(mode):
+            if not self.current_target_file:
+                return
+            self.stop_audio_preview()
+            try:
+                cut_val = float(self.parse_time(entry_cut.get_text()))
+            except ValueError:
+                return
+            dur = min(5.0, cut_val - start) if mode == "before" else min(5.0, end - cut_val)
+            p_start = max(start, cut_val - dur) if mode == "before" else cut_val
+            if dur > 0.2:
+                threading.Thread(target=self._run_audio_preview, args=(p_start, dur), daemon=True).start()
+
+        btn_before.connect("clicked", lambda b: play_split_snippet("before"))
+        btn_after.connect("clicked", lambda b: play_split_snippet("after"))
+        btn_stop_split.connect("clicked", lambda b: self.stop_audio_preview())
+        hbox_listen.pack_start(btn_before, False, False, 0)
+        hbox_listen.pack_start(btn_after, False, False, 0)
+        hbox_listen.pack_end(btn_stop_split, False, False, 0)
+
+        dialog.show_all()
+        resp = dialog.run()
+        self.stop_audio_preview()
+        if resp == Gtk.ResponseType.OK:
+            try:
+                cut_sec = float(self.parse_time(entry_cut.get_text()))
+                if not (start + 1.0 < cut_sec < end - 1.0):
+                    raise ValueError("Le point de coupe doit être situé à l'intérieur de la piste.")
+                clean_base = re.sub(r"^\d+\s*-\s*", "", title).strip()
+                part1 = (start, cut_sec, f"{idx+1:02d} - {clean_base} (Partie 1)")
+                part2 = (cut_sec, end, f"{idx+2:02d} - {clean_base} (Partie 2)")
+                new_list = self.detected_segments[:idx] + [part1, part2] + self.detected_segments[idx+1:]
+                self.detected_segments = self._renumber_segments(new_list)
+                self._populate_tree(self.detected_segments, self.total_duration)
+                self.set_buttons_sensitive(True)
+            except ValueError as err:
+                self.show_error(str(err))
+        dialog.destroy()
 
     def on_title_edited(self, widget, path, new_text):
         if new_text.strip():
@@ -772,7 +891,7 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_paste_list.set_sensitive(s and has)
         self.btn_open_folder.set_sensitive(s and bool(self.last_output_folder))
         if not s:
-            for b in (self.btn_rename, self.btn_merge, self.btn_delete, self.btn_preview_audio, self.btn_preview_end, self.btn_start_minus, self.btn_start_plus, self.btn_end_minus, self.btn_end_plus):
+            for b in (self.btn_rename, self.btn_split, self.btn_merge, self.btn_delete, self.btn_preview_audio, self.btn_preview_end, self.btn_start_minus, self.btn_start_plus, self.btn_end_minus, self.btn_end_plus):
                 b.set_sensitive(False)
 
     def format_time(self, sec):

@@ -2,7 +2,7 @@
 set -e
 
 APP_NAME="ConcertSplitter"
-VERSION="1.1.0"
+VERSION="1.2.0"
 SCRIPT_PY="concert_splitter.py"
 ICON_PNG="concertsplitter.png"
 ARCH=$(uname -m)
@@ -23,9 +23,27 @@ echo "=== 2. Compilation du binaire avec PyInstaller (--onedir) ==="
 pyinstaller --onedir --windowed --name "$APP_NAME" "$SCRIPT_PY"
 deactivate
 
-echo "=== 3. Allègement (suppression des thèmes/icônes système redondants) ==="
-rm -rf "dist/${APP_NAME}/_internal/share/icons"
-rm -rf "dist/${APP_NAME}/_internal/share/themes"
+echo "=== 3. Allègement & Compatibilité multi-distributions (Zorin, Mint, Ubuntu) ==="
+INTERNAL_DIR="dist/${APP_NAME}/_internal"
+rm -rf "${INTERNAL_DIR}/share/icons"
+rm -rf "${INTERNAL_DIR}/share/themes"
+rm -f "${INTERNAL_DIR}/gi_typelibs"/*4.0.typelib
+
+rm -f "${INTERNAL_DIR}"/libglib-2.0.so*
+rm -f "${INTERNAL_DIR}"/libgio-2.0.so*
+rm -f "${INTERNAL_DIR}"/libgobject-2.0.so*
+rm -f "${INTERNAL_DIR}"/libgmodule-2.0.so*
+rm -f "${INTERNAL_DIR}"/libgthread-2.0.so*
+rm -f "${INTERNAL_DIR}"/libgtk-3.so*
+rm -f "${INTERNAL_DIR}"/libgdk-3.so*
+rm -f "${INTERNAL_DIR}"/libgdk_pixbuf-2.0.so*
+rm -f "${INTERNAL_DIR}"/libpango*.so*
+rm -f "${INTERNAL_DIR}"/libcairo*.so*
+rm -f "${INTERNAL_DIR}"/libharfbuzz*.so*
+rm -f "${INTERNAL_DIR}"/libfontconfig*.so*
+rm -f "${INTERNAL_DIR}"/libfreetype*.so*
+rm -f "${INTERNAL_DIR}"/libstdc++.so*
+rm -f "${INTERNAL_DIR}"/libgcc_s.so*
 
 echo "=== 4. Préparation de la structure AppDir ==="
 rm -rf "${APP_NAME}.AppDir"
