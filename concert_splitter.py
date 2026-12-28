@@ -1,3 +1,7 @@
+APP_VERSION = "2.0.0"
+
+import array
+import cairo
 import atexit
 import datetime
 import json
@@ -15,28 +19,56 @@ import urllib.request
 import webbrowser
 import zipfile
 
-APP_VERSION = "1.2.0"
-
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango
 
+CUSTOM_CSS = b"""
+.sidebar {
+    background-color: alpha(@theme_fg_color, 0.04);
+    border-right: 1px solid alpha(@theme_fg_color, 0.12);
+}
+.section-title {
+    font-weight: bold;
+    font-size: 11px;
+    opacity: 0.7;
+    letter-spacing: 0.5px;
+}
+.cover-frame {
+    border: 1px solid alpha(@theme_fg_color, 0.18);
+    border-radius: 8px;
+    background-color: alpha(@theme_fg_color, 0.05);
+}
+.pill-btn {
+    border-radius: 6px;
+}
+"""
+
 class ConcertSplitterWindow(Gtk.Window):
     def __init__(self):
-        super().__init__(title="ConcertSplitter — Téléchargeur & Découpeur Audio")
-        self.set_default_size(850, 880)
+        super().__init__(title=f"ConcertSplitter v{APP_VERSION}")
+        self.set_default_size(1040, 660)
         self.set_position(Gtk.WindowPosition.CENTER)
-        self.set_border_width(14)
 
+        # Chargement de la feuille de style CSS moderne
+        css_provider = Gtk.CssProvider()
+        css_provider.load_from_data(CUSTOM_CSS)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(),
+            css_provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+        )
+
+        # Barre d'en-tête unifiée style macOS
         header = Gtk.HeaderBar()
         header.set_show_close_button(True)
         header.props.title = f"ConcertSplitter v{APP_VERSION}"
-        header.props.subtitle = "Téléchargement, édition et découpage de concerts"
+        header.props.subtitle = "Studio de découpage et d'extraction de concerts"
 
         self.btn_update_yt = Gtk.Button(label="🔄 Réparer le moteur vidéo")
         self.btn_update_yt.get_style_context().add_class("destructive-action")
-        self.btn_update_yt.set_tooltip_text("Une mise à jour du moteur de téléchargement est recommandée suite à une erreur")
+        self.btn_update_yt.set_tooltip_text("Mettre à jour le moteur de téléchargement suite à une erreur")
         self.btn_update_yt.set_no_show_all(True)
         self.btn_update_yt.hide()
         self.btn_update_yt.connect("clicked", self.on_update_ytdlp_clicked)
@@ -70,8 +102,13 @@ class ConcertSplitterWindow(Gtk.Window):
         self.last_output_folder = None
         self.total_duration = 0.0
         self.detected_segments = []
+        self.waveform_peaks = []
+        self.selected_track_idx = -1
+        self.wave_zoom_mode = False
         self.preview_process = None
         self.preview_temp_file = None
+        self.pulse_timer_id = None
+
         self.build_ui()
 
     def cleanup_temp(self):
@@ -79,157 +116,218 @@ class ConcertSplitterWindow(Gtk.Window):
         if self.temp_dir and os.path.exists(self.temp_dir):
             shutil.rmtree(self.temp_dir, ignore_errors=True)
 
+    def _make_section_label(self, text):
+        lbl = Gtk.Label(label=text.upper(), xalign=0)
+        lbl.get_style_context().add_class("section-title")
+        return lbl
+
     def build_ui(self):
-        main_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        self.add(main_box)
+        # Conteneur principal scindé : Panneau gauche (Réglages) | Panneau droit (Analyse & Pistes)
+        paned = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        self.add(paned)
 
-        frame_src = Gtk.Frame(label=" 1. Source du concert ")
-        main_box.pack_start(frame_src, False, False, 0)
-        grid_src = Gtk.Grid(column_spacing=10, row_spacing=6, margin=10)
-        frame_src.add(grid_src)
+        # =====================================================================
+        # COLONNE GAUCHE : SIDEBAR RÉGLAGES (345 px)
+        # =====================================================================
+        sidebar_scroll = Gtk.ScrolledWindow()
+        sidebar_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sidebar_scroll.set_size_request(345, -1)
+        sidebar_scroll.get_style_context().add_class("sidebar")
+        paned.pack_start(sidebar_scroll, False, False, 0)
 
-        self.rb_url = Gtk.RadioButton.new_with_label_from_widget(None, "Depuis une URL (Arte, YouTube, etc.) :")
-        self.rb_url.connect("toggled", self.on_source_toggled)
-        grid_src.attach(self.rb_url, 0, 0, 3, 1)
+        sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=14)
+        sidebar_scroll.add(sidebar)
 
+        # --- 1. SOURCE ---
+        sidebar.pack_start(self._make_section_label("1. Source du concert"), False, False, 0)
+
+        self.source_stack = Gtk.Stack()
+        self.source_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.source_stack.set_transition_duration(150)
+
+        # Onglet URL
+        box_url = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.entry_url = Gtk.Entry()
         self.entry_url.set_placeholder_text("https://arte.tv...")
-        self.entry_url.set_hexpand(True)
-        grid_src.attach(self.entry_url, 0, 1, 3, 1)
+        box_url.pack_start(self.entry_url, False, False, 0)
+        self.source_stack.add_titled(box_url, "url", "URL Web")
 
-        self.rb_file = Gtk.RadioButton.new_with_label_from_widget(self.rb_url, "Depuis un fichier déjà téléchargé :")
-        grid_src.attach(self.rb_file, 0, 2, 3, 1)
-
+        # Onglet Fichier local
+        box_file = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.entry_file = Gtk.Entry()
-        self.entry_file.set_placeholder_text("Sélectionner une vidéo ou un fichier audio...")
-        self.entry_file.set_hexpand(True)
-        grid_src.attach(self.entry_file, 0, 3, 2, 1)
+        self.entry_file.set_placeholder_text("Vidéo ou fichier audio...")
+        box_file.pack_start(self.entry_file, True, True, 0)
+        btn_browse_in = Gtk.Button(label="...")
+        btn_browse_in.set_tooltip_text("Parcourir les fichiers")
+        btn_browse_in.connect("clicked", self.on_browse_input)
+        box_file.pack_start(btn_browse_in, False, False, 0)
+        self.source_stack.add_titled(box_file, "file", "Fichier local")
 
-        self.btn_browse_in = Gtk.Button(label="Parcourir...")
-        self.btn_browse_in.connect("clicked", self.on_browse_input)
-        grid_src.attach(self.btn_browse_in, 2, 3, 1, 1)
+        source_switcher = Gtk.StackSwitcher()
+        source_switcher.set_stack(self.source_stack)
+        source_switcher.set_homogeneous(True)
+        sidebar.pack_start(source_switcher, False, False, 0)
+        sidebar.pack_start(self.source_stack, False, False, 0)
 
-        grid_src.attach(Gtk.Label(label="Dossier de sortie :", xalign=0), 0, 4, 1, 1)
+        # Dossier de sortie compact
+        box_out = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.entry_out = Gtk.Entry()
         self.entry_out.set_text(os.path.join(os.path.expanduser("~"), "Musique", "Concerts"))
-        self.entry_out.set_hexpand(True)
-        grid_src.attach(self.entry_out, 1, 4, 1, 1)
-
-        btn_browse_out = Gtk.Button(label="Parcourir...")
+        self.entry_out.set_tooltip_text("Dossier de destination")
+        box_out.pack_start(self.entry_out, True, True, 0)
+        btn_browse_out = Gtk.Button(label="📁")
+        btn_browse_out.set_tooltip_text("Changer le dossier de sortie")
         btn_browse_out.connect("clicked", self.on_browse_output)
-        grid_src.attach(btn_browse_out, 2, 4, 1, 1)
+        box_out.pack_start(btn_browse_out, False, False, 0)
+        sidebar.pack_start(box_out, False, False, 0)
 
-        hbox_mid = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        main_box.pack_start(hbox_mid, False, False, 0)
+        sidebar.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 2)
 
-        vbox_left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        hbox_mid.pack_start(vbox_left, True, True, 0)
+        # --- 2. MÉTHODE DE DÉCOUPAGE ---
+        sidebar.pack_start(self._make_section_label("2. Méthode de découpage"), False, False, 0)
 
-        frame_mode = Gtk.Frame(label=" 2. Réglages de détection ")
-        vbox_left.pack_start(frame_mode, False, False, 0)
-        box_mode = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=10)
-        frame_mode.add(box_mode)
+        self.mode_stack = Gtk.Stack()
+        self.mode_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.mode_stack.set_transition_duration(150)
 
-        self.rb_chapters = Gtk.RadioButton.new_with_label_from_widget(None, "Automatique par chapitres intégrés")
-        self.rb_chapters.connect("toggled", self.on_mode_toggled)
-        box_mode.pack_start(self.rb_chapters, False, False, 0)
+        lbl_chap = Gtk.Label(label="Utilise les chapitres intégrés au flux vidéo.", xalign=0, wrap=True)
+        lbl_chap.set_opacity(0.75)
+        self.mode_stack.add_titled(lbl_chap, "chapters", "Chapitres")
 
-        self.rb_silence = Gtk.RadioButton.new_with_label_from_widget(self.rb_chapters, "Automatique par détection de silences")
-        box_mode.pack_start(self.rb_silence, False, False, 0)
-
-        self.box_silence_opts = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10, margin_start=20)
-        box_mode.pack_start(self.box_silence_opts, False, False, 0)
-
-        self.box_silence_opts.pack_start(Gtk.Label(label="Seuil (dB) :"), False, False, 0)
+        grid_sil = Gtk.Grid(column_spacing=8, row_spacing=6)
+        grid_sil.attach(Gtk.Label(label="Seuil (dB) :", xalign=0), 0, 0, 1, 1)
         self.spin_thresh = Gtk.SpinButton.new_with_range(-70, -10, 1)
         self.spin_thresh.set_value(-35)
-        self.box_silence_opts.pack_start(self.spin_thresh, False, False, 0)
+        grid_sil.attach(self.spin_thresh, 1, 0, 1, 1)
 
-        self.box_silence_opts.pack_start(Gtk.Label(label="Silence (s) :"), False, False, 0)
+        grid_sil.attach(Gtk.Label(label="Silence (s) :", xalign=0), 0, 1, 1, 1)
         self.spin_dur = Gtk.SpinButton.new_with_range(0.5, 15.0, 0.5)
         self.spin_dur.set_value(2.5)
         self.spin_dur.set_digits(1)
-        self.box_silence_opts.pack_start(self.spin_dur, False, False, 0)
+        grid_sil.attach(self.spin_dur, 1, 1, 1, 1)
 
-        self.box_silence_opts.pack_start(Gtk.Label(label="Piste min (s) :"), False, False, 0)
+        grid_sil.attach(Gtk.Label(label="Piste min (s) :", xalign=0), 0, 2, 1, 1)
         self.spin_min_track = Gtk.SpinButton.new_with_range(15, 600, 15)
         self.spin_min_track.set_value(90)
-        self.box_silence_opts.pack_start(self.spin_min_track, False, False, 0)
+        grid_sil.attach(self.spin_min_track, 1, 2, 1, 1)
 
-        frame_tags = Gtk.Frame(label=" Informations de l'album (Tags) ")
-        vbox_left.pack_start(frame_tags, False, False, 0)
-        grid_tags = Gtk.Grid(column_spacing=8, row_spacing=6, margin=10)
-        frame_tags.add(grid_tags)
+        self.mode_stack.add_titled(grid_sil, "silence", "Silences")
 
-        grid_tags.attach(Gtk.Label(label="Artiste :", xalign=0), 0, 0, 1, 1)
+        mode_switcher = Gtk.StackSwitcher()
+        mode_switcher.set_stack(self.mode_stack)
+        mode_switcher.set_homogeneous(True)
+        sidebar.pack_start(mode_switcher, False, False, 0)
+        sidebar.pack_start(self.mode_stack, False, False, 0)
+
+        sidebar.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 2)
+
+        # --- 3. ALBUM & POCHETTE (1:1) ---
+        sidebar.pack_start(self._make_section_label("3. Album & Pochette (1:1)"), False, False, 0)
+
+        hbox_album = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        sidebar.pack_start(hbox_album, False, False, 0)
+
+        # Aperçu pochette carré à gauche
+        vbox_cov = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        hbox_album.pack_start(vbox_cov, False, False, 0)
+
+        frame_img = Gtk.Frame()
+        frame_img.get_style_context().add_class("cover-frame")
+        self.img_cover = Gtk.Image()
+        self.img_cover.set_size_request(96, 96)
+        self.set_default_cover_icon()
+        frame_img.add(self.img_cover)
+        vbox_cov.pack_start(frame_img, False, False, 0)
+
+        # Champs Artiste / Album / Année à droite de la pochette
+        vbox_meta = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        hbox_album.pack_start(vbox_meta, True, True, 0)
+
         self.entry_artist = Gtk.Entry()
-        self.entry_artist.set_hexpand(True)
-        grid_tags.attach(self.entry_artist, 1, 0, 1, 1)
+        self.entry_artist.set_placeholder_text("Artiste")
+        vbox_meta.pack_start(self.entry_artist, False, False, 0)
 
-        grid_tags.attach(Gtk.Label(label="Année :", xalign=0), 2, 0, 1, 1)
+        self.entry_album = Gtk.Entry()
+        self.entry_album.set_placeholder_text("Titre de l'album")
+        vbox_meta.pack_start(self.entry_album, False, False, 0)
+
         self.entry_year = Gtk.Entry()
-        self.entry_year.set_width_chars(6)
+        self.entry_year.set_placeholder_text("Année")
         self.entry_year.set_max_length(4)
         self.entry_year.set_text(str(datetime.date.today().year))
-        grid_tags.attach(self.entry_year, 3, 0, 1, 1)
+        vbox_meta.pack_start(self.entry_year, False, False, 0)
 
-        grid_tags.attach(Gtk.Label(label="Album :", xalign=0), 0, 1, 1, 1)
-        self.entry_album = Gtk.Entry()
-        self.entry_album.set_hexpand(True)
-        grid_tags.attach(self.entry_album, 1, 1, 3, 1)
-
-        frame_cover = Gtk.Frame(label=" Pochette (1:1) ")
-        hbox_mid.pack_start(frame_cover, False, False, 0)
-        box_cover = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin=10)
-        frame_cover.add(box_cover)
-
-        self.img_cover = Gtk.Image()
-        self.img_cover.set_size_request(125, 125)
-        self.set_default_cover_icon()
-        box_cover.pack_start(self.img_cover, True, True, 0)
-
-        box_cover_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4, halign=Gtk.Align.CENTER)
-        box_cover.pack_start(box_cover_btns, False, False, 0)
+        # Boutons de pochette sur toute la largeur de la sidebar
+        box_cov_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        box_cov_btns.set_homogeneous(True)
+        sidebar.pack_start(box_cov_btns, False, False, 0)
 
         self.btn_choose_cover = Gtk.Button(label="Fichier")
         self.btn_choose_cover.connect("clicked", self.on_choose_cover_clicked)
-        box_cover_btns.pack_start(self.btn_choose_cover, False, False, 0)
+        box_cov_btns.pack_start(self.btn_choose_cover, True, True, 0)
 
         self.btn_web_cover = Gtk.Button(label="Web")
-        self.btn_web_cover.set_tooltip_text("Rechercher une pochette en ligne")
         self.btn_web_cover.connect("clicked", self.on_web_cover_clicked)
-        box_cover_btns.pack_start(self.btn_web_cover, False, False, 0)
+        box_cov_btns.pack_start(self.btn_web_cover, True, True, 0)
 
         self.btn_paste_cover = Gtk.Button(label="Coller")
-        self.btn_paste_cover.set_tooltip_text("Coller une image copiée depuis le navigateur")
         self.btn_paste_cover.connect("clicked", self.on_paste_cover_clicked)
-        box_cover_btns.pack_start(self.btn_paste_cover, False, False, 0)
+        box_cov_btns.pack_start(self.btn_paste_cover, True, True, 0)
 
         self.btn_clear_cover = Gtk.Button(label="✕")
         self.btn_clear_cover.set_sensitive(False)
         self.btn_clear_cover.connect("clicked", self.on_clear_cover_clicked)
-        box_cover_btns.pack_start(self.btn_clear_cover, False, False, 0)
+        box_cov_btns.pack_start(self.btn_clear_cover, False, False, 0)
 
-        box_analyze = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        main_box.pack_start(box_analyze, False, False, 0)
-
-        self.btn_analyze = Gtk.Button(label="1. Analyser et prévisualiser les pistes")
+        # Bouton principal d'analyse tout en bas de la sidebar
+        self.btn_analyze = Gtk.Button(label="🔍 Analyser le concert")
         self.btn_analyze.get_style_context().add_class("suggested-action")
+        self.btn_analyze.get_style_context().add_class("pill-btn")
+        self.btn_analyze.set_size_request(-1, 38)
         self.btn_analyze.connect("clicked", self.on_analyze_clicked)
-        box_analyze.pack_start(self.btn_analyze, False, False, 0)
+        sidebar.pack_end(self.btn_analyze, False, False, 4)
 
-        self.lbl_summary = Gtk.Label(label="Aucune analyse effectuée", xalign=1)
-        box_analyze.pack_end(self.lbl_summary, True, True, 0)
+        # =====================================================================
+        # COLONNE DROITE : ESPACE D'ANALYSE, ÉDITION ET EXPORTATION
+        # =====================================================================
+        right_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=16)
+        paned.pack_start(right_box, True, True, 0)
 
-        frame_prev = Gtk.Frame(label=" 3. Prévisualisation et édition des pistes (double-clic pour renommer) ")
-        main_box.pack_start(frame_prev, True, True, 0)
-        box_prev_inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=10)
-        frame_prev.add(box_prev_inner)
+        # En-tête de la zone droite
+        hbox_right_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        right_box.pack_start(hbox_right_top, False, False, 0)
 
+        hbox_right_top.pack_start(self._make_section_label("Pistes détectées & édition"), False, False, 0)
+
+        self.btn_wave_zoom = Gtk.ToggleButton(label="🔍 Zoom piste")
+        self.btn_wave_zoom.set_tooltip_text("Agrandir l'onde sonore autour de la piste sélectionnée (±10s)")
+        self.btn_wave_zoom.set_sensitive(False)
+        self.btn_wave_zoom.connect("toggled", self.on_wave_zoom_toggled)
+        hbox_right_top.pack_start(self.btn_wave_zoom, False, False, 6)
+
+        self.lbl_summary = Gtk.Label(label="En attente d'analyse", xalign=1)
+        self.lbl_summary.set_opacity(0.8)
+        hbox_right_top.pack_end(self.lbl_summary, True, True, 0)
+
+        # Onde sonore interactive (Image Cairo dans EventBox)
+        self.last_wave_width = 0
+        self.wave_eventbox = Gtk.EventBox()
+        self.wave_eventbox.set_size_request(100, 76)
+        self.wave_eventbox.set_hexpand(True)
+        self.wave_eventbox.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.wave_eventbox.connect("button-press-event", self.on_wave_clicked)
+        self.wave_eventbox.connect("size-allocate", self.on_wave_resized)
+        self.wave_eventbox.set_tooltip_text("Clic : sélectionner la piste • Double-clic : couper la piste à cet endroit")
+
+        self.wave_image = Gtk.Image()
+        self.wave_eventbox.add(self.wave_image)
+        right_box.pack_start(self.wave_eventbox, False, False, 0)
+
+        # Tableau des pistes (occupe tout l'espace central)
         scrolled = Gtk.ScrolledWindow()
         scrolled.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         scrolled.set_shadow_type(Gtk.ShadowType.IN)
-        box_prev_inner.pack_start(scrolled, True, True, 0)
+        right_box.pack_start(scrolled, True, True, 0)
 
         self.liststore = Gtk.ListStore(str, str, str, str, str)
         self.treeview = Gtk.TreeView(model=self.liststore)
@@ -248,8 +346,8 @@ class ConcertSplitterWindow(Gtk.Window):
         self.r_title = Gtk.CellRendererText()
         self.r_title.set_property("editable", True)
         self.r_title.connect("edited", self.on_title_edited)
-        c_title = Gtk.TreeViewColumn("Nom de la piste", self.r_title, text=1)
-        c_title.set_min_width(380)
+        c_title = Gtk.TreeViewColumn("Nom de la piste (double-clic pour renommer)", self.r_title, text=1)
+        c_title.set_min_width(300)
         c_title.set_expand(True)
         self.treeview.append_column(c_title)
 
@@ -260,112 +358,110 @@ class ConcertSplitterWindow(Gtk.Window):
                 renderer.set_property("editable", True)
                 renderer.connect("edited", self.on_time_edited, col_id)
             column = Gtk.TreeViewColumn(title, renderer, text=col_id)
-            column.set_min_width(85)
+            column.set_min_width(80)
             self.treeview.append_column(column)
 
         scrolled.add(self.treeview)
 
-        box_table_tools = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        box_prev_inner.pack_start(box_table_tools, False, False, 0)
+        # Barre d'outils d'édition audio et structure (2 lignes compactes)
+        box_tools_row1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        right_box.pack_start(box_tools_row1, False, False, 0)
 
         self.btn_preview_audio = Gtk.Button(label="▶ Début (8s)")
-        self.btn_preview_audio.set_tooltip_text("Écouter les 8 premières secondes de la piste")
         self.btn_preview_audio.set_sensitive(False)
         self.btn_preview_audio.connect("clicked", lambda w: self.on_preview_audio_clicked(w, mode="start"))
-        box_table_tools.pack_start(self.btn_preview_audio, False, False, 0)
+        box_tools_row1.pack_start(self.btn_preview_audio, False, False, 0)
 
         self.btn_preview_end = Gtk.Button(label="▶ Fin (5s)")
-        self.btn_preview_end.set_tooltip_text("Écouter les 5 dernières secondes de la piste")
         self.btn_preview_end.set_sensitive(False)
         self.btn_preview_end.connect("clicked", lambda w: self.on_preview_audio_clicked(w, mode="end"))
-        box_table_tools.pack_start(self.btn_preview_end, False, False, 0)
+        box_tools_row1.pack_start(self.btn_preview_end, False, False, 0)
 
         box_nudge = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-        box_table_tools.pack_start(box_nudge, False, False, 4)
-
+        box_tools_row1.pack_start(box_nudge, False, False, 6)
         box_nudge.pack_start(Gtk.Label(label="Début:"), False, False, 2)
         self.btn_start_minus = Gtk.Button(label="-1s")
         self.btn_start_minus.set_sensitive(False)
         self.btn_start_minus.connect("clicked", lambda w: self.nudge_time("start", -1.0))
         box_nudge.pack_start(self.btn_start_minus, False, False, 0)
-
         self.btn_start_plus = Gtk.Button(label="+1s")
         self.btn_start_plus.set_sensitive(False)
         self.btn_start_plus.connect("clicked", lambda w: self.nudge_time("start", 1.0))
         box_nudge.pack_start(self.btn_start_plus, False, False, 0)
 
-        box_nudge.pack_start(Gtk.Label(label="Fin:"), False, False, 4)
+        box_nudge.pack_start(Gtk.Label(label="Fin:"), False, False, 6)
         self.btn_end_minus = Gtk.Button(label="-1s")
         self.btn_end_minus.set_sensitive(False)
         self.btn_end_minus.connect("clicked", lambda w: self.nudge_time("end", -1.0))
         box_nudge.pack_start(self.btn_end_minus, False, False, 0)
-
         self.btn_end_plus = Gtk.Button(label="+1s")
         self.btn_end_plus.set_sensitive(False)
         self.btn_end_plus.connect("clicked", lambda w: self.nudge_time("end", 1.0))
         box_nudge.pack_start(self.btn_end_plus, False, False, 0)
 
+        self.btn_split = Gtk.Button(label="✂️ Scinder")
+        self.btn_split.set_sensitive(False)
+        self.btn_split.connect("clicked", self.on_split_clicked)
+        box_tools_row1.pack_end(self.btn_split, False, False, 0)
+
+        box_tools_row2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        right_box.pack_start(box_tools_row2, False, False, 0)
+
         self.btn_rename = Gtk.Button(label="Renommer")
         self.btn_rename.set_sensitive(False)
         self.btn_rename.connect("clicked", self.on_rename_clicked)
-        box_table_tools.pack_start(self.btn_rename, False, False, 0)
+        box_tools_row2.pack_start(self.btn_rename, False, False, 0)
 
-        self.btn_paste_list = Gtk.Button(label="Coller une liste...")
+        self.btn_paste_list = Gtk.Button(label="Coller une tracklist...")
         self.btn_paste_list.set_sensitive(False)
         self.btn_paste_list.connect("clicked", self.on_paste_list_clicked)
-        box_table_tools.pack_start(self.btn_paste_list, False, False, 0)
-
-        self.btn_split = Gtk.Button(label="✂️ Scinder")
-        self.btn_split.set_tooltip_text("Couper la piste sélectionnée en deux morceaux")
-        self.btn_split.set_sensitive(False)
-        self.btn_split.connect("clicked", self.on_split_clicked)
-        box_table_tools.pack_start(self.btn_split, False, False, 0)
+        box_tools_row2.pack_start(self.btn_paste_list, False, False, 0)
 
         self.btn_merge = Gtk.Button(label="Fusionner")
         self.btn_merge.set_sensitive(False)
         self.btn_merge.connect("clicked", self.on_merge_clicked)
-        box_table_tools.pack_start(self.btn_merge, False, False, 0)
+        box_tools_row2.pack_start(self.btn_merge, False, False, 0)
 
         self.btn_delete = Gtk.Button(label="Supprimer")
         self.btn_delete.get_style_context().add_class("destructive-action")
         self.btn_delete.set_sensitive(False)
         self.btn_delete.connect("clicked", self.on_delete_clicked)
-        box_table_tools.pack_end(self.btn_delete, False, False, 0)
+        box_tools_row2.pack_end(self.btn_delete, False, False, 0)
 
-        frame_bot = Gtk.Frame(label=" 4. Traitement audio et Exportation ")
-        main_box.pack_start(frame_bot, False, False, 0)
-        box_bot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=10)
-        frame_bot.add(box_bot)
+        right_box.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 2)
 
+        # Zone basse droite : Options audio, Progression et Exportation
         box_audio_fx = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
-        box_bot.pack_start(box_audio_fx, False, False, 0)
+        right_box.pack_start(box_audio_fx, False, False, 0)
 
-        self.chk_fade = Gtk.CheckButton(label="Appliquer un fondu doux (0,5 s début/fin)")
+        self.chk_fade = Gtk.CheckButton(label="Fondu doux (0,5 s début/fin)")
         self.chk_fade.set_active(True)
         box_audio_fx.pack_start(self.chk_fade, False, False, 0)
 
-        self.chk_norm = Gtk.CheckButton(label="Normaliser le volume sonore")
+        self.chk_norm = Gtk.CheckButton(label="Normaliser le volume (EBU R128)")
         self.chk_norm.set_active(False)
         box_audio_fx.pack_start(self.chk_norm, False, False, 0)
 
         self.lbl_status = Gtk.Label(label="Prêt", xalign=0)
         self.lbl_status.set_ellipsize(Pango.EllipsizeMode.END)
-        box_bot.pack_start(self.lbl_status, False, False, 0)
+        right_box.pack_start(self.lbl_status, False, False, 0)
 
         self.progressbar = Gtk.ProgressBar()
-        box_bot.pack_start(self.progressbar, False, False, 0)
+        right_box.pack_start(self.progressbar, False, False, 0)
 
         box_export = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        box_bot.pack_start(box_export, False, False, 0)
+        right_box.pack_start(box_export, False, False, 0)
 
-        box_export.pack_start(Gtk.Label(label="Format audio :"), False, False, 0)
+        box_export.pack_start(Gtk.Label(label="Format :"), False, False, 0)
         self.combo_fmt = Gtk.ComboBoxText()
         for fmt in ["mp3", "flac", "m4a", "opus"]:
             self.combo_fmt.append_text(fmt)
         self.combo_fmt.set_active(0)
         box_export.pack_start(self.combo_fmt, False, False, 0)
 
-        self.btn_extract = Gtk.Button(label="2. Extraire ces pistes")
+        self.btn_extract = Gtk.Button(label="Extraire les pistes")
+        self.btn_extract.get_style_context().add_class("suggested-action")
+        self.btn_extract.get_style_context().add_class("pill-btn")
         self.btn_extract.set_sensitive(False)
         self.btn_extract.connect("clicked", self.on_extract_clicked)
         box_export.pack_end(self.btn_extract, False, False, 0)
@@ -375,9 +471,164 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_open_folder.connect("clicked", self.on_open_folder_clicked)
         box_export.pack_end(self.btn_open_folder, False, False, 0)
 
-        self.on_source_toggled(None)
-        self.on_mode_toggled(None)
-        self.pulse_timer_id = None
+    # --- FORME D'ONDE INTERACTIVE (CAIRO) AVEC ZOOM PISTE ---
+    def on_wave_zoom_toggled(self, btn):
+        self.wave_zoom_mode = btn.get_active()
+        self.refresh_waveform_image()
+
+    def _get_visible_time_range(self):
+        if self.wave_zoom_mode and 0 <= self.selected_track_idx < len(self.detected_segments):
+            s, e, _ = self.detected_segments[self.selected_track_idx]
+            view_start = max(0.0, s - 10.0)
+            view_end = min(self.total_duration, e + 10.0)
+            if view_end > view_start + 1.0:
+                return view_start, view_end
+        return 0.0, self.total_duration
+
+    def compute_waveform(self, ffmpeg_bin, filepath, num_bins=1200):
+        try:
+            cmd = [
+                ffmpeg_bin, "-v", "error", "-i", filepath,
+                "-vn", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"
+            ]
+            res = subprocess.run(cmd, capture_output=True)
+            samples = array.array("h")
+            samples.frombytes(res.stdout[: len(res.stdout) - (len(res.stdout) % 2)])
+            if not samples:
+                return []
+            step = max(1, len(samples) // num_bins)
+            peaks = []
+            for i in range(0, len(samples), step):
+                chunk = samples[i : i + step]
+                peaks.append(max(abs(x) for x in chunk) / 32768.0)
+            max_p = max(peaks) if peaks else 1.0
+            if max_p > 0:
+                peaks = [min(1.0, p / max_p) for p in peaks]
+            return peaks[:num_bins]
+        except Exception:
+            return []
+
+    def on_wave_resized(self, widget, rect):
+        if rect.width > 50 and abs(rect.width - self.last_wave_width) > 2:
+            self.last_wave_width = rect.width
+            GLib.idle_add(self.refresh_waveform_image)
+
+    def refresh_waveform_image(self):
+        if not hasattr(self, "wave_eventbox"):
+            return
+        alloc_w = self.wave_eventbox.get_allocated_width()
+        w = alloc_w if alloc_w > 50 else 600
+        h = 76
+        cy = h / 2.0
+
+        surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
+        ctx = cairo.Context(surface)
+
+        # Fond sombre contrasté avec bordure fine
+        ctx.set_source_rgb(0.09, 0.11, 0.15)
+        ctx.rectangle(0, 0, w, h)
+        ctx.fill()
+
+        ctx.set_source_rgba(1.0, 1.0, 1.0, 0.15)
+        ctx.set_line_width(1.0)
+        ctx.rectangle(0.5, 0.5, w - 1, h - 1)
+        ctx.stroke()
+
+        # Ligne centrale
+        ctx.set_source_rgba(1.0, 1.0, 1.0, 0.12)
+        ctx.move_to(0, cy)
+        ctx.line_to(w, cy)
+        ctx.stroke()
+
+        if self.waveform_peaks and self.total_duration > 0:
+            v_start, v_end = self._get_visible_time_range()
+            v_dur = max(0.1, v_end - v_start)
+
+            def time_to_x(t):
+                return ((t - v_start) / v_dur) * w
+
+            # Zones des pistes
+            for idx, (s, e, _) in enumerate(self.detected_segments):
+                if e < v_start or s > v_end:
+                    continue
+                x1 = max(0.0, time_to_x(s))
+                x2 = min(float(w), time_to_x(e))
+                if idx == self.selected_track_idx:
+                    ctx.set_source_rgba(0.02, 0.52, 0.78, 0.30)
+                else:
+                    ctx.set_source_rgba(1.0, 1.0, 1.0, 0.05 if idx % 2 == 0 else 0.01)
+                ctx.rectangle(x1, 0, max(1.0, x2 - x1), h)
+                ctx.fill()
+
+            # Barres d'amplitude
+            n = len(self.waveform_peaks)
+            i_start = max(0, int((v_start / self.total_duration) * n))
+            i_end = min(n, int((v_end / self.total_duration) * n) + 1)
+            visible_peaks = self.waveform_peaks[i_start:i_end]
+            m = len(visible_peaks)
+
+            if m > 0:
+                bar_w = max(1.5, (w / m) * 0.75)
+                for j, amp in enumerate(visible_peaks):
+                    x = (j / m) * w
+                    t_pos = v_start + (j / m) * v_dur
+                    is_sel = False
+                    if 0 <= self.selected_track_idx < len(self.detected_segments):
+                        s_sel, e_sel, _ = self.detected_segments[self.selected_track_idx]
+                        is_sel = (s_sel <= t_pos <= e_sel)
+
+                    if is_sel:
+                        ctx.set_source_rgb(0.22, 0.74, 0.97)
+                    else:
+                        ctx.set_source_rgb(0.65, 0.75, 0.85)
+
+                    bar_h = max(2.0, amp * (h - 14))
+                    ctx.rectangle(x, cy - bar_h / 2.0, bar_w, bar_h)
+                    ctx.fill()
+
+            # Repères verticaux rouges de découpe
+            ctx.set_line_width(1.5)
+            for idx, (s, e, _) in enumerate(self.detected_segments):
+                for t_edge in (s, e):
+                    if v_start <= t_edge <= v_end:
+                        xe = time_to_x(t_edge)
+                        ctx.set_source_rgb(0.96, 0.35, 0.35)
+                        ctx.move_to(xe, 0)
+                        ctx.line_to(xe, h)
+                        ctx.stroke()
+
+        pb = Gdk.pixbuf_get_from_surface(surface, 0, 0, w, h)
+        self.wave_image.set_from_pixbuf(pb)
+
+    def on_wave_clicked(self, widget, event):
+        if not self.detected_segments or self.total_duration <= 0:
+            return
+        w = widget.get_allocated_width()
+        v_start, v_end = self._get_visible_time_range()
+        click_time = max(v_start, min(v_end, v_start + (event.x / w) * (v_end - v_start)))
+
+        # Double-clic : scinder la piste directement à l'endroit du clic
+        if event.type == Gdk.EventType._2BUTTON_PRESS:
+            for idx, (s, e, title) in enumerate(self.detected_segments):
+                if s + 2.0 < click_time < e - 2.0:
+                    clean_base = re.sub(r"^\d+\s*-\s*", "", title).strip()
+                    part1 = (s, click_time, f"{idx+1:02d} - {clean_base} (Partie 1)")
+                    part2 = (click_time, e, f"{idx+2:02d} - {clean_base} (Partie 2)")
+                    new_list = self.detected_segments[:idx] + [part1, part2] + self.detected_segments[idx+1:]
+                    self.detected_segments = self._renumber_segments(new_list)
+                    self._populate_tree(self.detected_segments, self.total_duration)
+                    self.set_buttons_sensitive(True)
+                    return
+
+        # Simple clic : sélectionner la piste correspondante dans le tableau
+        for idx, (s, e, _) in enumerate(self.detected_segments):
+            if s <= click_time <= e:
+                sel = self.treeview.get_selection()
+                sel.unselect_all()
+                path = Gtk.TreePath.new_from_indices([idx])
+                sel.select_path(path)
+                self.treeview.scroll_to_cell(path, None, False, 0, 0)
+                break
 
     # --- RECHERCHE DE POCHETTE EN LIGNE (ITUNES + GOOGLE IMAGES) ---
     def on_web_cover_clicked(self, widget):
@@ -408,7 +659,6 @@ class ConcertSplitterWindow(Gtk.Window):
         hbox_search.pack_start(btn_search, False, False, 0)
 
         btn_google = Gtk.Button(label="Google Images ↗")
-        btn_google.set_tooltip_text("Ouvrir la recherche dans votre navigateur web")
         hbox_search.pack_start(btn_google, False, False, 0)
 
         lbl_info = Gtk.Label(label="Cliquez sur Rechercher pour afficher les pochettes officielles (1:1).", xalign=0)
@@ -429,7 +679,7 @@ class ConcertSplitterWindow(Gtk.Window):
 
         def open_google(_btn):
             q = urllib.parse.quote_plus(entry_q.get_text().strip() + " album cover")
-            webbrowser.open("https://google.com" + f"/search?tbm=isch&q={q}")
+            webbrowser.open("https://www.google.com" + f"/search?tbm=isch&q={q}")
 
         def do_search(_btn):
             q = entry_q.get_text().strip()
@@ -441,7 +691,7 @@ class ConcertSplitterWindow(Gtk.Window):
 
             def worker():
                 try:
-                    api_url = f"https://apple.com{urllib.parse.quote_plus(q)}&entity=album&limit=12"
+                    api_url = "https://itunes.apple.com" + f"/search?term={urllib.parse.quote_plus(q)}&entity=album&limit=12"
                     req = urllib.request.urlopen(api_url, timeout=8)
                     data = json.loads(req.read().decode("utf-8"))
                     results = data.get("results", [])
@@ -531,25 +781,6 @@ class ConcertSplitterWindow(Gtk.Window):
             self.btn_preview_end.set_label("⏹ Stop")
         threading.Thread(target=self._run_audio_preview, args=(play_start, duration), daemon=True).start()
 
-    def nudge_time(self, edge, delta):
-        selection = self.treeview.get_selection()
-        _, paths = selection.get_selected_rows()
-        if len(paths) != 1:
-            return
-        idx = int(paths[0].to_string())
-        start, end, title = self.detected_segments[idx]
-        if edge == "start":
-            new_start = max(0.0, min(end - 2.0, start + delta))
-            self.detected_segments[idx] = (new_start, end, title)
-            self.liststore[idx][2] = self.format_time(new_start)
-            self.liststore[idx][4] = self.format_time(end - new_start)
-        else:
-            max_end = self.total_duration if self.total_duration > 0 else end + 60.0
-            new_end = max(start + 2.0, min(max_end, end + delta))
-            self.detected_segments[idx] = (start, new_end, title)
-            self.liststore[idx][3] = self.format_time(new_end)
-            self.liststore[idx][4] = self.format_time(new_end - start)
-
     def _run_audio_preview(self, start, duration):
         try:
             ffmpeg_bin, _ = self.ensure_ffmpeg()
@@ -571,95 +802,7 @@ class ConcertSplitterWindow(Gtk.Window):
         finally:
             self.stop_audio_preview()
 
-    # --- IMPORTATION TRACKLIST & POCHETTE & TABLEAU ---
-    def on_paste_list_clicked(self, widget):
-        if not self.detected_segments:
-            return
-        dialog = Gtk.Dialog(title="Coller une liste de titres (Tracklist)", transient_for=self, flags=0)
-        dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, "Appliquer", Gtk.ResponseType.OK)
-        dialog.set_default_size(450, 350)
-        box = dialog.get_content_area()
-        box.set_spacing(8)
-        box.set_border_width(12)
-        box.pack_start(Gtk.Label(label=f"Collez la liste des morceaux (1 par ligne — {len(self.detected_segments)} pistes) :", xalign=0), False, False, 0)
-        scrolled = Gtk.ScrolledWindow()
-        scrolled.set_shadow_type(Gtk.ShadowType.IN)
-        box.pack_start(scrolled, True, True, 0)
-        textview = Gtk.TextView()
-        scrolled.add(textview)
-        dialog.show_all()
-        if dialog.run() == Gtk.ResponseType.OK:
-            buf = textview.get_buffer()
-            raw = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
-            cleaned = []
-            for line in [l.strip() for l in raw.splitlines() if l.strip()]:
-                line = re.sub(r"\[?\b\d{1,2}:\d{2}(?::\d{2})?\b\]?", "", line)
-                line = re.sub(r"^\d+[\.\-\)\s]+", "", line).strip(" -–—\t")
-                if line:
-                    cleaned.append(line)
-            for idx in range(min(len(cleaned), len(self.detected_segments))):
-                s, e, _ = self.detected_segments[idx]
-                self.detected_segments[idx] = (s, e, f"{idx+1:02d} - {cleaned[idx]}")
-            self._populate_tree(self.detected_segments, self.total_duration)
-        dialog.destroy()
-
-    def set_default_cover_icon(self):
-        self.img_cover.set_from_icon_name("media-optical", Gtk.IconSize.DIALOG)
-
-    def update_cover_preview(self, image_path):
-        GLib.idle_add(self._apply_cover_preview, image_path)
-
-    def _apply_cover_preview(self, image_path):
-        if image_path and os.path.isfile(image_path):
-            try:
-                pb = GdkPixbuf.Pixbuf.new_from_file(image_path)
-                side = min(pb.get_width(), pb.get_height())
-                sq = pb.new_subpixbuf((pb.get_width() - side) // 2, (pb.get_height() - side) // 2, side, side)
-                self.img_cover.set_from_pixbuf(sq.scale_simple(120, 120, GdkPixbuf.InterpType.BILINEAR))
-                self.current_cover_path = image_path
-                self.btn_clear_cover.set_sensitive(True)
-                return
-            except Exception:
-                pass
-        self.current_cover_path = None
-        self.set_default_cover_icon()
-        self.btn_clear_cover.set_sensitive(False)
-
-    def on_choose_cover_clicked(self, widget):
-        dialog = Gtk.FileChooserDialog(title="Choisir une pochette", parent=self, action=Gtk.FileChooserAction.OPEN)
-        dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OPEN, Gtk.ResponseType.OK)
-        if dialog.run() == Gtk.ResponseType.OK:
-            self.update_cover_preview(dialog.get_filename())
-        dialog.destroy()
-
-    def on_clear_cover_clicked(self, widget):
-        self.update_cover_preview(None)
-
-    def on_paste_cover_clicked(self, widget):
-        clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
-        pixbuf = clipboard.wait_for_image()
-        if pixbuf is not None:
-            dest_cover = os.path.join(self.temp_dir, "clipboard_cover.png")
-            pixbuf.savev(dest_cover, "png", [], [])
-            self.update_cover_preview(dest_cover)
-        else:
-            self.show_error("Aucune image trouvée dans le presse-papiers.\nFaites 'Clic droit > Copier l'image' dans votre navigateur puis réessayez.")
-
-    def on_selection_changed(self, selection):
-        _, paths = selection.get_selected_rows()
-        c = len(paths)
-        self.btn_rename.set_sensitive(c == 1)
-        self.btn_split.set_sensitive(c == 1)
-        self.btn_preview_audio.set_sensitive(c == 1)
-        self.btn_preview_end.set_sensitive(c == 1)
-        self.btn_start_minus.set_sensitive(c == 1)
-        self.btn_start_plus.set_sensitive(c == 1)
-        self.btn_end_minus.set_sensitive(c == 1)
-        self.btn_end_plus.set_sensitive(c == 1)
-        self.btn_delete.set_sensitive(c >= 1)
-        contig = c >= 2 and all(int(paths[i].to_string()) + 1 == int(paths[i+1].to_string()) for i in range(c - 1))
-        self.btn_merge.set_sensitive(contig)
-
+    # --- ÉDITION DIRECTE DES TEMPS, SCISSION & TABLEAU ---
     def parse_time(self, time_str):
         parts = [p.strip() for p in time_str.strip().split(":")]
         if not all(p.isdigit() for p in parts) or len(parts) not in (2, 3):
@@ -691,6 +834,27 @@ class ConcertSplitterWindow(Gtk.Window):
         self.liststore[idx][2] = self.format_time(start)
         self.liststore[idx][3] = self.format_time(end)
         self.liststore[idx][4] = self.format_time(end - start)
+        self.refresh_waveform_image()
+
+    def nudge_time(self, edge, delta):
+        _, paths = self.treeview.get_selection().get_selected_rows()
+        if len(paths) != 1:
+            return
+        idx = int(paths[0].to_string())
+        start, end, title = self.detected_segments[idx]
+        if edge == "start":
+            new_start = max(0.0, min(end - 2.0, start + delta))
+            self.detected_segments[idx] = (new_start, end, title)
+            self.liststore[idx][2] = self.format_time(new_start)
+            self.liststore[idx][4] = self.format_time(end - new_start)
+            self.refresh_waveform_image()
+        else:
+            max_end = self.total_duration if self.total_duration > 0 else end + 60.0
+            new_end = max(start + 2.0, min(max_end, end + delta))
+            self.detected_segments[idx] = (start, new_end, title)
+            self.liststore[idx][3] = self.format_time(new_end)
+            self.liststore[idx][4] = self.format_time(new_end - start)
+            self.refresh_waveform_image()
 
     def on_split_clicked(self, widget):
         _, paths = self.treeview.get_selection().get_selected_rows()
@@ -769,6 +933,101 @@ class ConcertSplitterWindow(Gtk.Window):
                 self.show_error(str(err))
         dialog.destroy()
 
+    def on_paste_list_clicked(self, widget):
+        if not self.detected_segments:
+            return
+        dialog = Gtk.Dialog(title="Coller une liste de titres (Tracklist)", transient_for=self, flags=0)
+        dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, "Appliquer", Gtk.ResponseType.OK)
+        dialog.set_default_size(450, 350)
+        box = dialog.get_content_area()
+        box.set_spacing(8)
+        box.set_border_width(12)
+        box.pack_start(Gtk.Label(label=f"Collez la liste des morceaux (1 par ligne — {len(self.detected_segments)} pistes) :", xalign=0), False, False, 0)
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_shadow_type(Gtk.ShadowType.IN)
+        box.pack_start(scrolled, True, True, 0)
+        textview = Gtk.TextView()
+        scrolled.add(textview)
+        dialog.show_all()
+        if dialog.run() == Gtk.ResponseType.OK:
+            buf = textview.get_buffer()
+            raw = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
+            cleaned = []
+            for line in [l.strip() for l in raw.splitlines() if l.strip()]:
+                line = re.sub(r"\[?\b\d{1,2}:\d{2}(?::\d{2})?\b\]?", "", line)
+                line = re.sub(r"^\d+[\.\-\)\s]+", "", line).strip(" -–—\t")
+                if line:
+                    cleaned.append(line)
+            for idx in range(min(len(cleaned), len(self.detected_segments))):
+                s, e, _ = self.detected_segments[idx]
+                self.detected_segments[idx] = (s, e, f"{idx+1:02d} - {cleaned[idx]}")
+            self._populate_tree(self.detected_segments, self.total_duration)
+        dialog.destroy()
+
+    def set_default_cover_icon(self):
+        self.img_cover.set_from_icon_name("media-optical", Gtk.IconSize.DIALOG)
+
+    def update_cover_preview(self, image_path):
+        GLib.idle_add(self._apply_cover_preview, image_path)
+
+    def _apply_cover_preview(self, image_path):
+        if image_path and os.path.isfile(image_path):
+            try:
+                pb = GdkPixbuf.Pixbuf.new_from_file(image_path)
+                side = min(pb.get_width(), pb.get_height())
+                sq = pb.new_subpixbuf((pb.get_width() - side) // 2, (pb.get_height() - side) // 2, side, side)
+                self.img_cover.set_from_pixbuf(sq.scale_simple(92, 92, GdkPixbuf.InterpType.BILINEAR))
+                self.current_cover_path = image_path
+                self.btn_clear_cover.set_sensitive(True)
+                return
+            except Exception:
+                pass
+        self.current_cover_path = None
+        self.set_default_cover_icon()
+        self.btn_clear_cover.set_sensitive(False)
+
+    def on_choose_cover_clicked(self, widget):
+        dialog = Gtk.FileChooserDialog(title="Choisir une pochette", parent=self, action=Gtk.FileChooserAction.OPEN)
+        dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OPEN, Gtk.ResponseType.OK)
+        if dialog.run() == Gtk.ResponseType.OK:
+            self.update_cover_preview(dialog.get_filename())
+        dialog.destroy()
+
+    def on_paste_cover_clicked(self, widget):
+        clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        pixbuf = clipboard.wait_for_image()
+        if pixbuf is not None:
+            dest_cover = os.path.join(self.temp_dir, "clipboard_cover.png")
+            pixbuf.savev(dest_cover, "png", [], [])
+            self.update_cover_preview(dest_cover)
+        else:
+            self.show_error("Aucune image trouvée dans le presse-papiers.\nFaites 'Clic droit > Copier l'image' dans votre navigateur puis réessayez.")
+
+    def on_clear_cover_clicked(self, widget):
+        self.update_cover_preview(None)
+
+    def on_selection_changed(self, selection):
+        _, paths = selection.get_selected_rows()
+        c = len(paths)
+        self.btn_rename.set_sensitive(c == 1)
+        self.btn_split.set_sensitive(c == 1)
+        self.btn_preview_audio.set_sensitive(c == 1)
+        self.btn_preview_end.set_sensitive(c == 1)
+        self.btn_start_minus.set_sensitive(c == 1)
+        self.btn_start_plus.set_sensitive(c == 1)
+        self.btn_end_minus.set_sensitive(c == 1)
+        self.btn_end_plus.set_sensitive(c == 1)
+        self.btn_delete.set_sensitive(c >= 1)
+        contig = c >= 2 and all(int(paths[i].to_string()) + 1 == int(paths[i+1].to_string()) for i in range(c - 1))
+        self.btn_merge.set_sensitive(contig)
+        self.selected_track_idx = int(paths[0].to_string()) if c == 1 else -1
+        if hasattr(self, "btn_wave_zoom"):
+            self.btn_wave_zoom.set_sensitive(c == 1 and bool(self.waveform_peaks))
+            if c != 1 and self.btn_wave_zoom.get_active():
+                self.btn_wave_zoom.set_active(False)
+        if hasattr(self, "wave_image"):
+            self.refresh_waveform_image()
+
     def on_title_edited(self, widget, path, new_text):
         if new_text.strip():
             idx = int(path)
@@ -818,20 +1077,11 @@ class ConcertSplitterWindow(Gtk.Window):
 
     def auto_fill_metadata(self, filename):
         base = os.path.splitext(os.path.basename(filename))[0]
-        clean = re.sub(r"\s*[\(\[](?:ARTE Concert|Full Concert|Live|HD|4K|Official).*?[\)\]]", "", base, flags=re.IGNORECASE).strip()
+        clean = re.sub(r"\s*[\(\[]?(?:ARTE Concert|Full Concert|Live|HD|4K|Official).*?[\)\]]", "", base, flags=re.IGNORECASE).strip()
         ym = re.search(r"\b(19[5-9]\d|20[0-3]\d)\b", clean)
         year = ym.group(1) if ym else str(datetime.date.today().year)
         artist, album = (clean.split(" - ", 1)[0].strip(), clean.split(" - ", 1)[1].strip()) if " - " in clean else ("", clean)
         GLib.idle_add(lambda: (self.entry_artist.set_text(artist), self.entry_album.set_text(album), self.entry_year.set_text(year)))
-
-    def on_source_toggled(self, widget):
-        u = self.rb_url.get_active()
-        self.entry_url.set_sensitive(u)
-        self.entry_file.set_sensitive(not u)
-        self.btn_browse_in.set_sensitive(not u)
-
-    def on_mode_toggled(self, widget):
-        self.box_silence_opts.set_sensitive(self.rb_silence.get_active())
 
     def on_browse_input(self, widget):
         d = Gtk.FileChooserDialog(title="Fichier source", parent=self, action=Gtk.FileChooserAction.OPEN)
@@ -889,6 +1139,7 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_paste_cover.set_sensitive(s)
         self.btn_extract.set_sensitive(s and has)
         self.btn_paste_list.set_sensitive(s and has)
+        self.btn_wave_zoom.set_sensitive(s and self.selected_track_idx >= 0 and bool(self.waveform_peaks))
         self.btn_open_folder.set_sensitive(s and bool(self.last_output_folder))
         if not s:
             for b in (self.btn_rename, self.btn_split, self.btn_merge, self.btn_delete, self.btn_preview_audio, self.btn_preview_end, self.btn_start_minus, self.btn_start_plus, self.btn_end_minus, self.btn_end_plus):
@@ -914,7 +1165,7 @@ class ConcertSplitterWindow(Gtk.Window):
         self.set_progress(pulse=True, status="Téléchargement initial de FFmpeg...")
         arch = "linuxarm64" if "arm" in platform.machine().lower() or "aarch64" in platform.machine().lower() else "linux64"
         arc = f"ffmpeg-master-latest-{arch}-gpl.tar.xz"
-        url = "https://github.com" + arc
+        url = "https://github.com" + "/BtbN/FFmpeg-Builds/releases/download/latest/" + arc
         tmp = os.path.join(self.app_data_dir, arc)
         urllib.request.urlretrieve(url, tmp)
         with tarfile.open(tmp, "r:xz") as tar:
@@ -965,7 +1216,7 @@ class ConcertSplitterWindow(Gtk.Window):
             return self.cached_downloaded_file
         for f in os.listdir(self.temp_dir):
             os.remove(os.path.join(self.temp_dir, f))
-        self.set_progress(0.0, "Téléchargement...", pulse=True)
+        self.set_progress(0.0, "Connexion à la plateforme...", pulse=True)
         cmd = [ytdlp_bin, "--ffmpeg-location", os.path.dirname(ffmpeg_bin), "-f", "bestaudio/best", "--embed-chapters", "--write-thumbnail", "--convert-thumbnails", "jpg", "--no-playlist", "--newline", "-o", os.path.join(self.temp_dir, "%(title)s.%(ext)s"), url]
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
         for line in p.stdout:
@@ -992,25 +1243,31 @@ class ConcertSplitterWindow(Gtk.Window):
         self.liststore.clear()
         for i, (s, e, t) in enumerate(segs, 1):
             self.liststore.append([f"{i:02d}", t, self.format_time(s), self.format_time(e), self.format_time(e - s)])
-        self.lbl_summary.set_markup(f"<span foreground='#2e7d32'><b>{len(segs)} pistes</b> (Total : {self.format_time(total_dur)})</span>" if segs else "<span foreground='#c62828'>Aucune piste</span>")
+        self.lbl_summary.set_markup(f"<span foreground='#2e7d32'><b>{len(segs)} pistes</b> • Total : {self.format_time(total_dur)}</span>" if segs else "<span foreground='#c62828'>Aucune piste détectée</span>")
+        if hasattr(self, "wave_image"):
+            self.refresh_waveform_image()
 
     def on_analyze_clicked(self, widget):
         self.stop_audio_preview()
         self.detected_segments = []
+        self.waveform_peaks = []
+        self.selected_track_idx = -1
+        self.wave_zoom_mode = False
         self.set_buttons_sensitive(False)
         threading.Thread(target=self.run_analysis, daemon=True).start()
 
     def run_analysis(self):
         try:
             ffm, ffp = self.ensure_ffmpeg()
-            tf = self.download_from_url(self.get_ytdlp_executable(), ffm, self.entry_url.get_text().strip()) if self.rb_url.get_active() else self.entry_file.get_text()
+            is_url = (self.source_stack.get_visible_child_name() == "url")
+            tf = self.download_from_url(self.get_ytdlp_executable(), ffm, self.entry_url.get_text().strip()) if is_url else self.entry_file.get_text()
             if self.current_target_file != tf:
                 self.auto_fill_metadata(tf)
             self.current_target_file = tf
             tdur = self.get_duration(ffp, tf)
             self.total_duration = tdur
             segs = []
-            if self.rb_chapters.get_active():
+            if self.mode_stack.get_visible_child_name() == "chapters":
                 self.set_progress(pulse=True, status="Analyse des chapitres...")
                 res = subprocess.run([ffp, "-v", "quiet", "-print_format", "json", "-show_chapters", tf], capture_output=True, text=True)
                 for i, ch in enumerate(json.loads(res.stdout).get("chapters", []), 1):
@@ -1030,6 +1287,9 @@ class ConcertSplitterWindow(Gtk.Window):
                 cuts.append(tdur)
                 for i in range(len(cuts) - 1):
                     segs.append((cuts[i], cuts[i+1], f"Piste {i+1:02d}"))
+            self.set_progress(pulse=True, status="Génération de l'onde sonore...")
+            self.waveform_peaks = self.compute_waveform(ffm, tf, num_bins=1200)
+            GLib.idle_add(self.refresh_waveform_image)
             self.detected_segments = segs
             GLib.idle_add(self._populate_tree, segs, tdur)
             self.set_progress(1.0, f"Prêt : {len(segs)} pistes détectées.", False)
@@ -1056,7 +1316,7 @@ class ConcertSplitterWindow(Gtk.Window):
             cov = None
             if self.current_cover_path and os.path.isfile(self.current_cover_path):
                 cov = os.path.join(out_dir, "cover.jpg")
-                subprocess.run([ffm, "-y", "-v", "error", "-i", self.current_cover_path, "-vf", "crop=min(iw\\,ih):min(iw\\,ih),scale=800:800", cov], check=True)
+                subprocess.run([ffm, "-y", "-v", "error", "-i", self.current_cover_path, "-vf", r"crop=min(iw\,ih):min(iw\,ih),scale=800:800", cov], check=True)
             cargs = {"mp3": ["-c:a", "libmp3lame", "-q:a", "2"], "flac": ["-c:a", "flac"], "m4a": ["-c:a", "aac", "-b:a", "256k"], "opus": ["-c:a", "libopus", "-b:a", "192k"]}[fmt]
             tot = len(self.detected_segments)
             for i, (s, e, title) in enumerate(self.detected_segments, 1):

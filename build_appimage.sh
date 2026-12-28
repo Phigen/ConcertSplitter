@@ -2,7 +2,7 @@
 set -e
 
 APP_NAME="ConcertSplitter"
-VERSION="1.2.0"
+VERSION="2.0.0"
 SCRIPT_PY="concert_splitter.py"
 ICON_PNG="concertsplitter.png"
 ARCH=$(uname -m)
@@ -20,7 +20,7 @@ pip install --upgrade pip -q
 pip install pyinstaller -q
 
 echo "=== 2. Compilation du binaire avec PyInstaller (--onedir) ==="
-pyinstaller --onedir --windowed --name "$APP_NAME" "$SCRIPT_PY"
+pyinstaller --onedir --windowed --exclude-module pkg_resources --exclude-module setuptools --name "$APP_NAME" "$SCRIPT_PY"
 deactivate
 
 echo "=== 3. Allègement & Compatibilité multi-distributions (Zorin, Mint, Ubuntu) ==="
