@@ -1,11 +1,11 @@
 <div align="center">
   <img src="concertsplitter.png" alt="Logo ConcertSplitter" width="96" height="96">
-  <h1>🎵 ConcertSplitter</h1>
+  <h1>🎵 ConcertSplitter v2.2.0</h1>
   <p>Application de bureau Linux (GTK 3) au design moderne avec onde sonore interactive pour télécharger des concerts en replay et les découper automatiquement ou manuellement en pistes audio avec pochette et métadonnées.</p>
 </div>
 
 <p align="center">
-  <img src="screenshot.png" alt="Aperçu de ConcertSplitter v2.0.0" width="850">
+  <img src="screenshot.png" alt="Aperçu de ConcertSplitter v2.2.0" width="850">
 </p>
 
 ## 💡 Pourquoi ConcertSplitter ?
@@ -14,24 +14,32 @@ Transformer un concert ou une émission musicale diffusée en replay (Arte Conce
 **ConcertSplitter réunit tout ce flux en une seule fenêtre native Linux :** vous collez le lien (ou ouvrez un fichier local), vous visualisez les silences et les discours sur l'onde sonore, vous ajustez ou découpez les pistes directement à la souris, vous appliquez une pochette carrée et vous obtenez un dossier prêt pour votre lecteur audio ou votre autoradio.
 
 ## ✨ Fonctionnalités
-- **Interface moderne en vue scindée (Split-View) :** Panneau latéral dédié aux réglages (source, méthode de découpage, pochette, tags) et large espace de travail panoramique adaptatif (mode fenêtré et plein écran).
+- **Interface moderne en vue scindée (Split-View) :** Panneau latéral dédié aux réglages (source URL ou fichier local, dossier de sortie, méthode de découpage, pochette, tags) et large espace de travail panoramique adaptatif dans une fenêtre native Linux.
 - **Onde sonore haute précision & Édition directe à la souris :**
   - Visualisation détaillée de l'amplitude sonore de tout le concert (jusqu'à 12 000 points d'échantillonnage) avec repères verticaux de découpe pour repérer instantanément les silences, jingles et discours.
   - **Simple clic gauche :** Sélectionne la piste correspondante dans le tableau.
-  - **Double-clic gauche :** Scinde la piste en deux à l'endroit exact du curseur (numérotation automatique propre `Piste 01`, `Piste 02`...).
+  - **Glisser-déposer des bordures :** Ajuste précisément le début ou la fin d'une piste avec une butée anti-chevauchement.
+  - **Double-clic gauche :** Scinde la piste en deux à l'endroit exact du curseur, ou crée une piste dans une zone vide.
   - **Clic droit :** Supprime instantanément le segment sous le curseur (idéal pour retirer les interviews, discours ou applaudissements).
+  - **Clic molette :** Lance une pré-écoute de 8 secondes à l'emplacement du curseur.
   - **Mode `🔍 Zoom piste` :** Agrandissement haute finesse autour de la piste sélectionnée (`±10 s`) pour un calage chirurgical.
 - **Historique d'annulation (`↩ Annuler` / `Ctrl + Z`) :** Revenez en arrière à tout moment (jusqu'à 30 opérations) en cas de coupure ou de suppression involontaire.
 - **Découpage automatique ou manuel :**
-  - Par chapitres intégrés (bascule automatiquement en mode découpage manuel sur l'onde si la vidéo n'a pas de chapitres).
+  - Par chapitres intégrés (si aucun chapitre n'est disponible, une piste globale est créée et reste entièrement éditable sur l'onde).
   - Par détection de silences (avec réglage du seuil en dB, de la durée de silence et de la durée minimale des morceaux).
-- **Téléchargement, Maintenance & Contrôle :** Télécharge automatiquement `yt-dlp` et `FFmpeg` au premier lancement sans configuration manuelle. Bouton **« ⏹ Arrêter l'analyse »** pour interrompre immédiatement le traitement sur un très gros fichier, et bouton de réparation du moteur en cas de blocage d'une plateforme.
+- **Téléchargement, Maintenance & Contrôle :** Télécharge automatiquement `yt-dlp` et `FFmpeg` au premier lancement sans configuration manuelle. Le bouton **« ⏹ Arrêter l'analyse »** interrompt le groupe de processus complet, y compris les sous-processus, sur les très gros fichiers. Le bouton de réparation permet de remettre à jour le moteur en cas de blocage d'une plateforme.
 - **Édition fine & Pré-écoute audio :**
   - Modification directe des horaires (`Début` / `Fin`) par double-clic (`MM:SS` ou `HH:MM:SS`) ou via les boutons **`-1s` / `+1s`**.
-  - Outil **`✂️ Scinder`** avec curseur visuel et pré-écoute **Avant / Après (5 s)**, plus pré-écoute du **début (8 s)** et de la **fin (5 s)** de chaque piste.
-  - Renommage par double-clic, importation d'une tracklist par copier-coller et fusion de segments consécutifs.
-- **Pochette d'album (1:1) :** Récupération automatique de la vignette vidéo, recherche de pochettes officielles en ligne, collage direct depuis le presse-papiers ou sélection d'un fichier local (recadrage carré `800×800 px` intégré).
+  - Outil **`✂️ Scinder`** avec curseur visuel, réglage par glissière et pré-écoute **Avant / Après (5 s)**.
+  - Pré-écoute du **début (8 s)**, de la **fin (5 s)** ou du dernier emplacement cliqué sur l'onde (`Curseur`, 8 s), avec curseur de lecture animé.
+  - Renommage par double-clic, importation d'une tracklist par copier-coller, fusion de segments consécutifs et suppression via le bouton ou la touche `Suppr`.
+  - Pré-écoutes protégées contre les chevauchements : chaque extrait utilise un fichier temporaire unique et les anciens processus sont arrêtés proprement.
+  - Les champs Artiste, Album et Année sont pré-remplis automatiquement à partir du nom du fichier lorsque cela est possible.
+- **Pochette d'album (1:1) :** Récupération automatique de la vignette vidéo, recherche iTunes, accès à Google Images, collage direct depuis le presse-papiers ou sélection d'un fichier local (recadrage carré `800×800 px` intégré).
 - **Traitement audio & Tags :** Fondu doux en début/fin de piste (`0,5 s`), normalisation du volume (EBU R128), export en MP3, FLAC, M4A ou Opus avec tags complets (Artiste, Album, Année, Piste).
+  - Les pochettes sont intégrées aux fichiers MP3, M4A et FLAC.
+  - Les fichiers sont d'abord écrits dans un emplacement temporaire, puis publiés de manière atomique pour éviter les sorties incomplètes en cas d'erreur.
+  - Un bouton **« Ouvrir le dossier »** permet d'accéder directement au résultat.
 
 ## 🚀 Installation (Linux x86_64)
 
@@ -45,8 +53,8 @@ Transformer un concert ou une émission musicale diffusée en replay (Arte Conce
   * **Fedora** 40 ou plus récent / **Arch Linux**
 
 ### Étapes d'installation
-1. Téléchargez le fichier **`ConcertSplitter-2.1.0-x86_64.AppImage`** (~34 Mo) dans l'onglet **[Releases](../../releases)**.
-2. Faites un clic droit sur le fichier > **Propriétés** > **Permissions** > cochez **Autoriser l'exécution du fichier comme un programme** (ou via le terminal : `chmod +x ConcertSplitter-2.0.0-x86_64.AppImage`).
+1. Téléchargez le fichier **`ConcertSplitter-2.2.0-x86_64.AppImage`** (~34 Mo) dans l'onglet **[Releases](../../releases)**.
+2. Faites un clic droit sur le fichier > **Propriétés** > **Permissions** > cochez **Autoriser l'exécution du fichier comme un programme** (ou via le terminal : `chmod +x ConcertSplitter-2.2.0-x86_64.AppImage`).
 3. Double-cliquez sur le fichier pour lancer l'application.
 
 ## 🛠️ Compiler soi-même l'AppImage

@@ -1,4 +1,4 @@
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 
 import array
 import cairo
@@ -9,6 +9,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import tarfile
@@ -111,11 +112,14 @@ class ConcertSplitterWindow(Gtk.Window):
         self.dragging_edge = None
         self.hover_edge = None
         self.preview_process = None
+        self.preview_ffmpeg_process = None
         self.playback_position = None
         self.playback_timer_id = None
         self.active_process = None
         self.cancel_requested = False
         self.preview_temp_file = None
+        self.preview_lock = threading.Lock()
+        self.preview_generation = 0
         self.pulse_timer_id = None
 
         self.build_ui()
@@ -129,6 +133,33 @@ class ConcertSplitterWindow(Gtk.Window):
         lbl = Gtk.Label(label=text.upper(), xalign=0)
         lbl.get_style_context().add_class("section-title")
         return lbl
+
+    def _terminate_process_group(self, proc):
+        if proc is None or proc.poll() is not None:
+            return
+        try:
+            if platform.system() == "Windows":
+                proc.terminate()
+            else:
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+        except (OSError, ProcessLookupError):
+            try:
+                proc.terminate()
+            except OSError:
+                return
+        try:
+            proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            try:
+                if platform.system() == "Windows":
+                    proc.kill()
+                else:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except (OSError, ProcessLookupError):
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
 
     def build_ui(self):
         # Conteneur principal scindé : Panneau gauche (Réglages) | Panneau droit (Analyse & Pistes)
@@ -520,7 +551,12 @@ class ConcertSplitterWindow(Gtk.Window):
                 ffmpeg_bin, "-v", "error", "-vn", "-sn", "-dn", "-i", filepath,
                 "-ac", "1", "-ar", "1000", "-f", "s16le", "-"
             ]
-            p_wave = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            p_wave = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                start_new_session=(platform.system() != "Windows"),
+            )
             self.active_process = p_wave
             stdout_data, _ = p_wave.communicate()
             self.active_process = None
@@ -950,32 +986,47 @@ class ConcertSplitterWindow(Gtk.Window):
         self.playback_position = None
         self.refresh_waveform_image()
 
-    def stop_audio_preview(self):
-        if self.preview_process and self.preview_process.poll() is None:
-            self.preview_process.terminate()
+    def _preview_is_running(self):
+        with self.preview_lock:
+            return any(
+                proc is not None and proc.poll() is None
+                for proc in (self.preview_ffmpeg_process, self.preview_process)
+            )
+
+    def stop_audio_preview(self, generation=None):
+        with self.preview_lock:
+            if generation is not None and generation != self.preview_generation:
+                return self.preview_generation
+            self.preview_generation += 1
+            current_generation = self.preview_generation
+            ffmpeg_process = self.preview_ffmpeg_process
+            player_process = self.preview_process
+            temp_file = self.preview_temp_file
+            self.preview_ffmpeg_process = None
+            self.preview_process = None
+            self.preview_temp_file = None
+
+        self._terminate_process_group(ffmpeg_process)
+        self._terminate_process_group(player_process)
+        if temp_file and os.path.exists(temp_file):
             try:
-                self.preview_process.wait(timeout=1)
-            except Exception:
-                self.preview_process.kill()
-        self.preview_process = None
-        if self.preview_temp_file and os.path.exists(self.preview_temp_file):
-            try:
-                os.remove(self.preview_temp_file)
-            except Exception:
+                os.remove(temp_file)
+            except OSError:
                 pass
-        self.preview_temp_file = None
         GLib.idle_add(self._stop_playback_timer)
         GLib.idle_add(self.btn_preview_audio.set_label, "▶ Début (8s)")
         GLib.idle_add(self.btn_preview_end.set_label, "▶ Fin (5s)")
         if hasattr(self, "btn_preview_cursor"):
             GLib.idle_add(self.btn_preview_cursor.set_label, "▶ Curseur (8s)")
+        return current_generation
 
     def on_preview_audio_clicked(self, widget, mode="start"):
-        if self.preview_process and self.preview_process.poll() is None:
+        if self._preview_is_running():
             self.stop_audio_preview()
             return
         if not self.current_target_file:
             return
+        generation = self.stop_audio_preview()
 
         if mode == "cursor":
             if self.last_wave_click_time is None:
@@ -984,7 +1035,11 @@ class ConcertSplitterWindow(Gtk.Window):
             duration = min(8.0, max(0.5, self.total_duration - play_start))
             if hasattr(self, "btn_preview_cursor"):
                 self.btn_preview_cursor.set_label("⏹ Stop")
-            threading.Thread(target=self._run_audio_preview, args=(play_start, duration), daemon=True).start()
+            threading.Thread(
+                target=self._run_audio_preview,
+                args=(play_start, duration, generation),
+                daemon=True,
+            ).start()
             return
 
         selection = self.treeview.get_selection()
@@ -1001,14 +1056,44 @@ class ConcertSplitterWindow(Gtk.Window):
             duration = min(5.0, end - start)
             play_start = max(start, end - duration)
             self.btn_preview_end.set_label("⏹ Stop")
-        threading.Thread(target=self._run_audio_preview, args=(play_start, duration), daemon=True).start()
+        threading.Thread(
+            target=self._run_audio_preview,
+            args=(play_start, duration, generation),
+            daemon=True,
+        ).start()
 
-    def _run_audio_preview(self, start, duration):
+    def _run_audio_preview(self, start, duration, generation):
         try:
             ffmpeg_bin, _ = self.ensure_ffmpeg()
-            tmp_wav = os.path.join(self.temp_dir, "preview_snippet.wav")
-            self.preview_temp_file = tmp_wav
-            subprocess.run([ffmpeg_bin, "-y", "-v", "error", "-ss", str(start), "-t", str(duration), "-i", self.current_target_file, "-vn", "-ac", "2", "-ar", "44100", tmp_wav], check=True)
+            fd, tmp_wav = tempfile.mkstemp(prefix="preview_", suffix=".wav", dir=self.temp_dir)
+            os.close(fd)
+            with self.preview_lock:
+                if generation != self.preview_generation:
+                    stale_temp = tmp_wav
+                else:
+                    stale_temp = None
+                    self.preview_temp_file = tmp_wav
+            if stale_temp:
+                os.remove(stale_temp)
+                return
+
+            with self.preview_lock:
+                if generation != self.preview_generation:
+                    return
+                ffmpeg_process = subprocess.Popen(
+                    [ffmpeg_bin, "-y", "-v", "error", "-ss", str(start), "-t", str(duration), "-i", self.current_target_file, "-vn", "-ac", "2", "-ar", "44100", tmp_wav],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=(platform.system() != "Windows"),
+                )
+                self.preview_ffmpeg_process = ffmpeg_process
+            ffmpeg_process.wait()
+            with self.preview_lock:
+                if generation != self.preview_generation:
+                    return
+                self.preview_ffmpeg_process = None
+            if ffmpeg_process.returncode != 0:
+                raise RuntimeError("Impossible de préparer l'extrait audio.")
             player_cmd = None
             for cmd_name, args in [("paplay", [tmp_wav]), ("aplay", ["-q", tmp_wav]), ("ffplay", ["-nodisp", "-autoexit", "-loglevel", "quiet", tmp_wav])]:
                 if shutil.which(cmd_name):
@@ -1021,7 +1106,10 @@ class ConcertSplitterWindow(Gtk.Window):
             t0 = time.monotonic()
 
             def tick_cursor():
-                if self.preview_process is None or self.preview_process.poll() is not None:
+                with self.preview_lock:
+                    player_process = self.preview_process
+                    is_current = generation == self.preview_generation
+                if not is_current or player_process is None or player_process.poll() is not None:
                     self.playback_timer_id = None
                     self.playback_position = None
                     self.refresh_waveform_image()
@@ -1032,18 +1120,31 @@ class ConcertSplitterWindow(Gtk.Window):
                 return True
 
             def start_anim():
+                with self.preview_lock:
+                    if generation != self.preview_generation:
+                        return
                 if self.playback_timer_id is not None:
                     GLib.source_remove(self.playback_timer_id)
                 self.playback_position = start
                 self.playback_timer_id = GLib.timeout_add(40, tick_cursor)
 
             GLib.idle_add(start_anim)
-            self.preview_process = subprocess.Popen(player_cmd)
-            self.preview_process.wait()
+            with self.preview_lock:
+                if generation != self.preview_generation:
+                    return
+                player_process = subprocess.Popen(
+                    player_cmd,
+                    start_new_session=(platform.system() != "Windows"),
+                )
+                self.preview_process = player_process
+            player_process.wait()
         except Exception as e:
-            self.show_error(f"Erreur de pré-écoute : {e}")
+            with self.preview_lock:
+                is_current = generation == self.preview_generation
+            if is_current:
+                self.show_error(f"Erreur de pré-écoute : {e}")
         finally:
-            self.stop_audio_preview()
+            self.stop_audio_preview(generation)
 
     # --- ÉDITION DIRECTE DES TEMPS, SCISSION & TABLEAU ---
     def parse_time(self, time_str):
@@ -1154,7 +1255,12 @@ class ConcertSplitterWindow(Gtk.Window):
             dur = min(5.0, cut_val - start) if mode == "before" else min(5.0, end - cut_val)
             p_start = max(start, cut_val - dur) if mode == "before" else cut_val
             if dur > 0.2:
-                threading.Thread(target=self._run_audio_preview, args=(p_start, dur), daemon=True).start()
+                generation = self.stop_audio_preview()
+                threading.Thread(
+                    target=self._run_audio_preview,
+                    args=(p_start, dur, generation),
+                    daemon=True,
+                ).start()
 
         btn_before.connect("clicked", lambda b: play_split_snippet("before"))
         btn_after.connect("clicked", lambda b: play_split_snippet("after"))
@@ -1512,7 +1618,14 @@ class ConcertSplitterWindow(Gtk.Window):
             os.remove(os.path.join(self.temp_dir, f))
         self.set_progress(0.0, "Connexion à la plateforme...", pulse=True)
         cmd = [ytdlp_bin, "--ffmpeg-location", os.path.dirname(ffmpeg_bin), "-f", "bestaudio/best", "--embed-chapters", "--write-thumbnail", "--convert-thumbnails", "jpg", "--no-playlist", "--newline", "-o", os.path.join(self.temp_dir, "%(title)s.%(ext)s"), url]
-        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        p = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            start_new_session=(platform.system() != "Windows"),
+        )
         self.active_process = p
         for line in p.stdout:
             if self.cancel_requested:
@@ -1553,10 +1666,7 @@ class ConcertSplitterWindow(Gtk.Window):
             self.btn_analyze.set_sensitive(False)
             self.set_progress(pulse=True, status="Arrêt en cours...")
             if self.active_process and self.active_process.poll() is None:
-                try:
-                    self.active_process.terminate()
-                except Exception:
-                    pass
+                self._terminate_process_group(self.active_process)
             return
 
         self.stop_audio_preview()
@@ -1593,7 +1703,12 @@ class ConcertSplitterWindow(Gtk.Window):
             else:
                 th, du, mt = int(self.spin_thresh.get_value()), self.spin_dur.get_value(), float(self.spin_min_track.get_value())
                 self.set_progress(pulse=True, status="Détection des silences...")
-                p_sil = subprocess.Popen([ffm, "-i", tf, "-af", f"silencedetect=noise={th}dB:d={du}", "-f", "null", "-"], stderr=subprocess.PIPE, text=True)
+                p_sil = subprocess.Popen(
+                    [ffm, "-i", tf, "-af", f"silencedetect=noise={th}dB:d={du}", "-f", "null", "-"],
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    start_new_session=(platform.system() != "Windows"),
+                )
                 self.active_process = p_sil
                 _, stderr_out = p_sil.communicate()
                 self.active_process = None
@@ -1648,7 +1763,14 @@ class ConcertSplitterWindow(Gtk.Window):
             cov = None
             if self.current_cover_path and os.path.isfile(self.current_cover_path):
                 cov = os.path.join(out_dir, "cover.jpg")
-                subprocess.run([ffm, "-y", "-v", "error", "-i", self.current_cover_path, "-vf", r"crop=min(iw\,ih):min(iw\,ih),scale=800:800", cov], check=True)
+                fd, tmp_cov = tempfile.mkstemp(prefix=".concert_splitter_cover-", suffix=".jpg", dir=out_dir)
+                os.close(fd)
+                try:
+                    subprocess.run([ffm, "-y", "-v", "error", "-i", self.current_cover_path, "-vf", r"crop=min(iw\,ih):min(iw\,ih),scale=800:800", tmp_cov], check=True)
+                    os.replace(tmp_cov, cov)
+                finally:
+                    if os.path.exists(tmp_cov):
+                        os.remove(tmp_cov)
             cargs = {"mp3": ["-c:a", "libmp3lame", "-q:a", "2"], "flac": ["-c:a", "flac"], "m4a": ["-c:a", "aac", "-b:a", "256k"], "opus": ["-c:a", "libopus", "-b:a", "192k"]}[fmt]
             tot = len(self.detected_segments)
             for i, (s, e, title) in enumerate(self.detected_segments, 1):
@@ -1670,7 +1792,15 @@ class ConcertSplitterWindow(Gtk.Window):
                     cmd = [ffm, "-y", "-v", "error", "-ss", str(s), "-to", str(e), "-i", self.current_target_file, "-i", cov, "-map", "0:a", "-map", "1:v", "-c:v", "mjpeg", "-disposition:v", "attached_pic", "-id3v2_version", "3", *af_args, *meta, *cargs, out_f]
                 else:
                     cmd = [ffm, "-y", "-v", "error", "-ss", str(s), "-to", str(e), "-i", self.current_target_file, "-vn", *af_args, *meta, *cargs, out_f]
-                subprocess.run(cmd, check=True)
+                fd, tmp_out = tempfile.mkstemp(prefix=".concert_splitter-", suffix=f".{fmt}", dir=out_dir)
+                os.close(fd)
+                cmd[-1] = tmp_out
+                try:
+                    subprocess.run(cmd, check=True)
+                    os.replace(tmp_out, out_f)
+                finally:
+                    if os.path.exists(tmp_out):
+                        os.remove(tmp_out)
             self.last_output_folder = out_dir
             self.set_progress(1.0, f"Terminé ! {tot} pistes extraites.", False)
             GLib.idle_add(self._dlg, Gtk.MessageType.INFO, "Extraction terminée", f"{tot} pistes enregistrées dans :\n{out_dir}")
