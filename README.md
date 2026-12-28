@@ -45,7 +45,7 @@ Transformer un concert ou une émission musicale diffusée en replay (Arte Conce
   * **Fedora** 40 ou plus récent / **Arch Linux**
 
 ### Étapes d'installation
-1. Téléchargez le fichier **`ConcertSplitter-2.0.0-x86_64.AppImage`** (~34 Mo) dans l'onglet **[Releases](../../releases)**.
+1. Téléchargez le fichier **`ConcertSplitter-2.1.0-x86_64.AppImage`** (~34 Mo) dans l'onglet **[Releases](../../releases)**.
 2. Faites un clic droit sur le fichier > **Propriétés** > **Permissions** > cochez **Autoriser l'exécution du fichier comme un programme** (ou via le terminal : `chmod +x ConcertSplitter-2.0.0-x86_64.AppImage`).
 3. Double-cliquez sur le fichier pour lancer l'application.
 
