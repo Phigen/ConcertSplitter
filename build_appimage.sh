@@ -44,6 +44,11 @@ rm -f "${INTERNAL_DIR}"/libfontconfig*.so*
 rm -f "${INTERNAL_DIR}"/libfreetype*.so*
 rm -f "${INTERNAL_DIR}"/libstdc++.so*
 rm -f "${INTERNAL_DIR}"/libgcc_s.so*
+rm -f "${INTERNAL_DIR}"/libmount.so*
+rm -f "${INTERNAL_DIR}"/libblkid.so*
+rm -f "${INTERNAL_DIR}"/libselinux.so*
+rm -f "${INTERNAL_DIR}"/libuuid.so*
+rm -f "${INTERNAL_DIR}"/libffi.so*
 
 echo "=== 4. Préparation de la structure AppDir ==="
 rm -rf "${APP_NAME}.AppDir"
