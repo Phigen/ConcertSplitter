@@ -419,7 +419,7 @@ class ConcertSplitterWindow(Gtk.Window):
         scrolled.set_shadow_type(Gtk.ShadowType.IN)
         right_box.pack_start(scrolled, True, True, 0)
 
-        self.liststore = Gtk.ListStore(str, str, str, str, str)
+        self.liststore = Gtk.ListStore(bool, str, str, str, str, str)
         self.treeview = Gtk.TreeView(model=self.liststore)
         self.treeview.connect("key-press-event", self.on_tree_key_press)
 
@@ -427,24 +427,30 @@ class ConcertSplitterWindow(Gtk.Window):
         selection.set_mode(Gtk.SelectionMode.MULTIPLE)
         selection.connect("changed", self.on_selection_changed)
 
+        r_enabled = Gtk.CellRendererToggle()
+        r_enabled.connect("toggled", self.on_segment_enabled_toggled)
+        c_enabled = Gtk.TreeViewColumn("Exporter", r_enabled, active=0)
+        c_enabled.set_min_width(64)
+        self.treeview.append_column(c_enabled)
+
         r_num = Gtk.CellRendererText()
         r_num.set_property("xalign", 0.5)
-        c_num = Gtk.TreeViewColumn("#", r_num, text=0)
+        c_num = Gtk.TreeViewColumn("#", r_num, text=1)
         c_num.set_min_width(45)
         self.treeview.append_column(c_num)
 
         self.r_title = Gtk.CellRendererText()
         self.r_title.set_property("editable", True)
         self.r_title.connect("edited", self.on_title_edited)
-        c_title = Gtk.TreeViewColumn("Nom de la piste (double-clic pour renommer)", self.r_title, text=1)
+        c_title = Gtk.TreeViewColumn("Nom de la piste (double-clic pour renommer)", self.r_title, text=2)
         c_title.set_min_width(300)
         c_title.set_expand(True)
         self.treeview.append_column(c_title)
 
-        for title, col_id in [("Début", 2), ("Fin", 3), ("Durée", 4)]:
+        for title, col_id in [("Début", 3), ("Fin", 4), ("Durée", 5)]:
             renderer = Gtk.CellRendererText()
             renderer.set_property("xalign", 0.5)
-            if col_id in (2, 3):
+            if col_id in (3, 4):
                 renderer.set_property("editable", True)
                 renderer.connect("edited", self.on_time_edited, col_id)
             column = Gtk.TreeViewColumn(title, renderer, text=col_id)
@@ -524,6 +530,13 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_merge.connect("clicked", self.on_merge_clicked)
         box_tools_row2.pack_start(self.btn_merge, False, False, 0)
 
+        self.btn_clean_short = Gtk.Button(label="🧹 Nettoyer < 30s")
+        self.btn_clean_short.set_tooltip_text(
+            "Supprimer en une fois les pistes de moins de 30 secondes (Ctrl+Z pour annuler)."
+        )
+        self.btn_clean_short.connect("clicked", self.on_clean_short_segments)
+        box_tools_row2.pack_start(self.btn_clean_short, False, False, 0)
+
         self.btn_delete = Gtk.Button(label="Supprimer")
         self.btn_delete.set_tooltip_text("Supprimer la/les piste(s) sélectionnée(s) (Suppr).")
         self.btn_delete.get_style_context().add_class("destructive-action")
@@ -596,7 +609,7 @@ class ConcertSplitterWindow(Gtk.Window):
 
     def _get_visible_time_range(self):
         if self.wave_zoom_mode and 0 <= self.selected_track_idx < len(self.detected_segments):
-            s, e, _ = self.detected_segments[self.selected_track_idx]
+            s, e, _, _ = self.detected_segments[self.selected_track_idx]
             view_start = max(0.0, s - 10.0)
             view_end = min(self.total_duration, e + 10.0)
             if view_end > view_start + 1.0:
@@ -681,7 +694,7 @@ class ConcertSplitterWindow(Gtk.Window):
                 return ((t - v_start) / v_dur) * w
 
             # Zones des pistes
-            for idx, (s, e, _) in enumerate(self.detected_segments):
+            for idx, (s, e, _, _) in enumerate(self.detected_segments):
                 if e < v_start or s > v_end:
                     continue
                 x1 = max(0.0, time_to_x(s))
@@ -707,7 +720,7 @@ class ConcertSplitterWindow(Gtk.Window):
                     t_pos = v_start + (j / m) * v_dur
                     is_sel = False
                     if 0 <= self.selected_track_idx < len(self.detected_segments):
-                        s_sel, e_sel, _ = self.detected_segments[self.selected_track_idx]
+                        s_sel, e_sel, _, _ = self.detected_segments[self.selected_track_idx]
                         is_sel = (s_sel <= t_pos <= e_sel)
 
                     if is_sel:
@@ -720,7 +733,7 @@ class ConcertSplitterWindow(Gtk.Window):
                     ctx.fill()
 
             # Repères verticaux rouges de découpe (plus épais si survolés/déplacés)
-            for idx, (s, e, _) in enumerate(self.detected_segments):
+            for idx, (s, e, _, _) in enumerate(self.detected_segments):
                 for edge_name, t_edge in (("start", s), ("end", e)):
                     if v_start <= t_edge <= v_end:
                         xe = time_to_x(t_edge)
@@ -777,7 +790,7 @@ class ConcertSplitterWindow(Gtk.Window):
             return None
         v_start, v_end = self._get_visible_time_range()
         v_dur = max(0.1, v_end - v_start)
-        s, e, _ = self.detected_segments[self.selected_track_idx]
+        s, e, _, _ = self.detected_segments[self.selected_track_idx]
         xs = ((s - v_start) / v_dur) * width
         xe = ((e - v_start) / v_dur) * width
         if abs(x_pos - xs) <= 8:
@@ -804,17 +817,17 @@ class ConcertSplitterWindow(Gtk.Window):
             v_start, v_end = self._get_visible_time_range()
             new_t = max(0.0, min(self.total_duration, v_start + (event.x / w) * (v_end - v_start)))
             idx = self.selected_track_idx
-            s, e, title = self.detected_segments[idx]
+            s, e, title, enabled = self.detected_segments[idx]
             if self.dragging_edge == "start":
                 min_s = self.detected_segments[idx - 1][1] if idx > 0 else 0.0
                 s = min(e - 1.0, max(min_s, new_t))
             else:
                 max_e = self.detected_segments[idx + 1][0] if idx + 1 < len(self.detected_segments) else self.total_duration
                 e = max(s + 1.0, min(max_e, new_t))
-            self.detected_segments[idx] = (s, e, title)
-            self.liststore[idx][2] = self.format_time(s)
-            self.liststore[idx][3] = self.format_time(e)
-            self.liststore[idx][4] = self.format_time(e - s)
+            self.detected_segments[idx] = (s, e, title, enabled)
+            self.liststore[idx][3] = self.format_time(s)
+            self.liststore[idx][4] = self.format_time(e)
+            self.liststore[idx][5] = self.format_time(e - s)
             self.refresh_waveform_image()
             return
 
@@ -841,13 +854,13 @@ class ConcertSplitterWindow(Gtk.Window):
         # Double-clic gauche (prioritaire, y compris en mode Zoom)
         if event.button == 1 and event.type == Gdk.EventType._2BUTTON_PRESS:
             self.dragging_edge = None
-            for idx, (s, e, title) in enumerate(self.detected_segments):
+            for idx, (s, e, _, _) in enumerate(self.detected_segments):
                 if s + 0.5 < click_time < e - 0.5:
                     self._split_segment_at_time(idx, click_time)
                     return
             # Double-clic dans une zone vide : créer une nouvelle piste dans cet espace
             gap_start, gap_end, insert_pos = 0.0, self.total_duration, len(self.detected_segments)
-            for idx, (s, e, _) in enumerate(self.detected_segments):
+            for idx, (s, e, _, _) in enumerate(self.detected_segments):
                 if click_time < s:
                     gap_end = s
                     insert_pos = idx
@@ -855,7 +868,7 @@ class ConcertSplitterWindow(Gtk.Window):
                 gap_start = e
             if gap_end - gap_start >= 1.0:
                 self.save_undo_state()
-                new_seg = (gap_start, gap_end, f"Piste {insert_pos+1:02d}")
+                new_seg = (gap_start, gap_end, f"Piste {insert_pos+1:02d}", True)
                 new_list = self.detected_segments[:insert_pos] + [new_seg] + self.detected_segments[insert_pos:]
                 self.detected_segments = self._renumber_segments(new_list)
                 self.selected_track_idx = insert_pos
@@ -874,7 +887,7 @@ class ConcertSplitterWindow(Gtk.Window):
 
         # Clic droit : supprimer directement le segment (ex. discours / interview)
         if event.button == 3 and event.type == Gdk.EventType.BUTTON_PRESS:
-            for idx, (s, e, _) in enumerate(self.detected_segments):
+            for idx, (s, e, _, _) in enumerate(self.detected_segments):
                 if s <= click_time <= e:
                     self.save_undo_state()
                     del self.detected_segments[idx]
@@ -900,7 +913,7 @@ class ConcertSplitterWindow(Gtk.Window):
             return
 
         # Simple clic gauche : sélectionner la piste correspondante dans le tableau
-        for idx, (s, e, _) in enumerate(self.detected_segments):
+        for idx, (s, e, _, _) in enumerate(self.detected_segments):
             if s <= click_time <= e:
                 if idx != self.selected_track_idx:
                     sel = self.treeview.get_selection()
@@ -1092,7 +1105,7 @@ class ConcertSplitterWindow(Gtk.Window):
         if len(paths) != 1:
             return
         idx = int(paths[0].to_string())
-        start, end, _ = self.detected_segments[idx]
+        start, end, _, _ = self.detected_segments[idx]
         if mode == "start":
             play_start = start
             duration = min(8.0, end - start)
@@ -1206,28 +1219,28 @@ class ConcertSplitterWindow(Gtk.Window):
 
     def on_time_edited(self, widget, path, new_text, col_id):
         idx = int(path)
-        start, end, title = self.detected_segments[idx]
+        start, end, title, enabled = self.detected_segments[idx]
         try:
             val = float(self.parse_time(new_text))
         except ValueError as e:
             self.show_error(str(e))
             return
         max_dur = self.total_duration if self.total_duration > 0 else end + 3600.0
-        if col_id == 2:
+        if col_id == 3:
             if val < 0 or val >= end - 1.0:
                 self.show_error("Le début doit être inférieur à la fin de la piste.")
                 return
             start = val
-        elif col_id == 3:
+        elif col_id == 4:
             if val <= start + 1.0 or val > max_dur:
                 self.show_error(f"La fin doit être comprise entre le début et {self.format_time(max_dur)}.")
                 return
             end = val
         self.save_undo_state()
-        self.detected_segments[idx] = (start, end, title)
-        self.liststore[idx][2] = self.format_time(start)
-        self.liststore[idx][3] = self.format_time(end)
-        self.liststore[idx][4] = self.format_time(end - start)
+        self.detected_segments[idx] = (start, end, title, enabled)
+        self.liststore[idx][3] = self.format_time(start)
+        self.liststore[idx][4] = self.format_time(end)
+        self.liststore[idx][5] = self.format_time(end - start)
         self.refresh_waveform_image()
 
     def nudge_time(self, edge, delta):
@@ -1236,19 +1249,19 @@ class ConcertSplitterWindow(Gtk.Window):
             return
         idx = int(paths[0].to_string())
         self.save_undo_state()
-        start, end, title = self.detected_segments[idx]
+        start, end, title, enabled = self.detected_segments[idx]
         if edge == "start":
             new_start = max(0.0, min(end - 2.0, start + delta))
-            self.detected_segments[idx] = (new_start, end, title)
-            self.liststore[idx][2] = self.format_time(new_start)
-            self.liststore[idx][4] = self.format_time(end - new_start)
+            self.detected_segments[idx] = (new_start, end, title, enabled)
+            self.liststore[idx][3] = self.format_time(new_start)
+            self.liststore[idx][5] = self.format_time(end - new_start)
             self.refresh_waveform_image()
         else:
             max_end = self.total_duration if self.total_duration > 0 else end + 60.0
             new_end = max(start + 2.0, min(max_end, end + delta))
-            self.detected_segments[idx] = (start, new_end, title)
-            self.liststore[idx][3] = self.format_time(new_end)
-            self.liststore[idx][4] = self.format_time(new_end - start)
+            self.detected_segments[idx] = (start, new_end, title, enabled)
+            self.liststore[idx][4] = self.format_time(new_end)
+            self.liststore[idx][5] = self.format_time(new_end - start)
             self.refresh_waveform_image()
 
     def on_split_clicked(self, widget):
@@ -1256,7 +1269,7 @@ class ConcertSplitterWindow(Gtk.Window):
         if len(paths) != 1:
             return
         idx = int(paths[0].to_string())
-        start, end, title = self.detected_segments[idx]
+        start, end, title, enabled = self.detected_segments[idx]
         if (end - start) < 6.0:
             self.show_error("Cette piste est trop courte pour être scindée.")
             return
@@ -1326,11 +1339,11 @@ class ConcertSplitterWindow(Gtk.Window):
                 clean_base = re.sub(r"^\d+\s*-\s*", "", title).strip()
                 clean_base = re.sub(r"(?:\s*\(Partie\s*\d+\))+", "", clean_base).strip()
                 if re.match(r"^Piste\s*\d+$", clean_base, re.IGNORECASE):
-                    part1 = (start, cut_sec, f"Piste {idx+1:02d}")
-                    part2 = (cut_sec, end, f"Piste {idx+2:02d}")
+                    part1 = (start, cut_sec, f"Piste {idx+1:02d}", enabled)
+                    part2 = (cut_sec, end, f"Piste {idx+2:02d}", enabled)
                 else:
-                    part1 = (start, cut_sec, f"{idx+1:02d} - {clean_base} (Partie 1)")
-                    part2 = (cut_sec, end, f"{idx+2:02d} - {clean_base} (Partie 2)")
+                    part1 = (start, cut_sec, f"{idx+1:02d} - {clean_base} (Partie 1)", enabled)
+                    part2 = (cut_sec, end, f"{idx+2:02d} - {clean_base} (Partie 2)", enabled)
                 new_list = self.detected_segments[:idx] + [part1, part2] + self.detected_segments[idx+1:]
                 self.detected_segments = self._renumber_segments(new_list)
                 self._populate_tree(self.detected_segments, self.total_duration)
@@ -1340,7 +1353,7 @@ class ConcertSplitterWindow(Gtk.Window):
         dialog.destroy()
 
     def _split_segment_at_time(self, idx, cut_time):
-        start, end, title = self.detected_segments[idx]
+        start, end, title, enabled = self.detected_segments[idx]
         if not (start + 0.5 < cut_time < end - 0.5):
             return False
 
@@ -1348,11 +1361,11 @@ class ConcertSplitterWindow(Gtk.Window):
         clean_base = re.sub(r"^\d+\s*-\s*", "", title).strip()
         clean_base = re.sub(r"(?:\s*\(Partie\s*\d+\))+", "", clean_base).strip()
         if re.match(r"^Piste\s*\d+$", clean_base, re.IGNORECASE):
-            part1 = (start, cut_time, f"Piste {idx+1:02d}")
-            part2 = (cut_time, end, f"Piste {idx+2:02d}")
+            part1 = (start, cut_time, f"Piste {idx+1:02d}", enabled)
+            part2 = (cut_time, end, f"Piste {idx+2:02d}", enabled)
         else:
-            part1 = (start, cut_time, f"{idx+1:02d} - {clean_base} (Partie 1)")
-            part2 = (cut_time, end, f"{idx+2:02d} - {clean_base} (Partie 2)")
+            part1 = (start, cut_time, f"{idx+1:02d} - {clean_base} (Partie 1)", enabled)
+            part2 = (cut_time, end, f"{idx+2:02d} - {clean_base} (Partie 2)", enabled)
         new_list = self.detected_segments[:idx] + [part1, part2] + self.detected_segments[idx+1:]
         self.detected_segments = self._renumber_segments(new_list)
         self.selected_track_idx = idx
@@ -1388,8 +1401,8 @@ class ConcertSplitterWindow(Gtk.Window):
             if cleaned:
                 self.save_undo_state()
             for idx in range(min(len(cleaned), len(self.detected_segments))):
-                s, e, _ = self.detected_segments[idx]
-                self.detected_segments[idx] = (s, e, f"{idx+1:02d} - {cleaned[idx]}")
+                s, e, _, enabled = self.detected_segments[idx]
+                self.detected_segments[idx] = (s, e, f"{idx+1:02d} - {cleaned[idx]}", enabled)
             self._populate_tree(self.detected_segments, self.total_duration)
         dialog.destroy()
 
@@ -1464,6 +1477,48 @@ class ConcertSplitterWindow(Gtk.Window):
         if hasattr(self, "btn_undo"):
             self.btn_undo.set_sensitive(True)
 
+    def on_segment_enabled_toggled(self, _renderer, path):
+        idx = int(path)
+        if not 0 <= idx < len(self.detected_segments):
+            return
+        self.save_undo_state()
+        start, end, title, enabled = self.detected_segments[idx]
+        self.detected_segments[idx] = (start, end, title, not enabled)
+        self.liststore[idx][0] = not enabled
+
+    def on_clean_short_segments(self, widget):
+        if not self.detected_segments:
+            return
+        short_indices = [
+            idx for idx, (start, end, _, _) in enumerate(self.detected_segments)
+            if end - start < 30.0
+        ]
+        if not short_indices:
+            self.set_progress(1.0, "Aucune piste de moins de 30 secondes à nettoyer.", False)
+            return
+
+        if len(short_indices) == len(self.detected_segments):
+            short_indices.remove(0)
+            if not short_indices:
+                self.set_progress(1.0, "Une seule piste conservée ; aucune piste supprimée.", False)
+                return
+
+        removed_count = len(short_indices)
+        self.save_undo_state()
+        removed_indices = set(short_indices)
+        self.detected_segments = [
+            segment for idx, segment in enumerate(self.detected_segments)
+            if idx not in removed_indices
+        ]
+        self.detected_segments = self._renumber_segments(self.detected_segments)
+        self._populate_tree(self.detected_segments, self.total_duration)
+        self.set_buttons_sensitive(True)
+        self.set_progress(
+            1.0,
+            f"Nettoyage terminé : {removed_count} piste(s) de moins de 30 secondes supprimée(s).",
+            False,
+        )
+
     def on_undo_clicked(self, widget):
         if not self.undo_stack:
             return
@@ -1506,7 +1561,7 @@ class ConcertSplitterWindow(Gtk.Window):
             return True
 
         if event.keyval in (Gdk.KEY_s, Gdk.KEY_S) and self.last_wave_click_time is not None:
-            for idx, (start, end, _) in enumerate(self.detected_segments):
+            for idx, (start, end, _, _) in enumerate(self.detected_segments):
                 if start <= self.last_wave_click_time <= end:
                     return self._split_segment_at_time(idx, self.last_wave_click_time)
 
@@ -1537,14 +1592,14 @@ class ConcertSplitterWindow(Gtk.Window):
         if new_text.strip():
             self.save_undo_state()
             idx = int(path)
-            s, e, _ = self.detected_segments[idx]
-            self.detected_segments[idx] = (s, e, new_text.strip())
-            self.liststore[idx][1] = new_text.strip()
+            s, e, _, enabled = self.detected_segments[idx]
+            self.detected_segments[idx] = (s, e, new_text.strip(), enabled)
+            self.liststore[idx][2] = new_text.strip()
 
     def on_rename_clicked(self, widget):
         _, paths = self.treeview.get_selection().get_selected_rows()
         if len(paths) == 1:
-            self.treeview.set_cursor(paths[0], self.treeview.get_column(1), True)
+            self.treeview.set_cursor(paths[0], self.treeview.get_column(2), True)
 
     def on_merge_clicked(self, widget):
         _, paths = self.treeview.get_selection().get_selected_rows()
@@ -1553,7 +1608,12 @@ class ConcertSplitterWindow(Gtk.Window):
             return
         self.save_undo_state()
         f, l = indices[0], indices[-1]
-        merged = (self.detected_segments[f][0], self.detected_segments[l][1], self.detected_segments[f][2])
+        merged = (
+            self.detected_segments[f][0],
+            self.detected_segments[l][1],
+            self.detected_segments[f][2],
+            all(segment[3] for segment in self.detected_segments[f:l + 1]),
+        )
         self.detected_segments = self._renumber_segments(self.detected_segments[:f] + [merged] + self.detected_segments[l+1:])
         self._populate_tree(self.detected_segments, self.total_duration)
         self.set_buttons_sensitive(True)
@@ -1576,12 +1636,12 @@ class ConcertSplitterWindow(Gtk.Window):
 
     def _renumber_segments(self, segs):
         out = []
-        for i, (s, e, t) in enumerate(segs, 1):
+        for i, (s, e, t, enabled) in enumerate(segs, 1):
             if re.match(r"^Piste \d+$", t):
                 t = f"Piste {i:02d}"
             elif re.match(r"^\d+\s*-\s*", t):
                 t = re.sub(r"^\d+\s*-\s*", f"{i:02d} - ", t)
-            out.append((s, e, t))
+            out.append((s, e, t, enabled))
         return out
 
     def auto_fill_metadata(self, filename):
@@ -1654,8 +1714,8 @@ class ConcertSplitterWindow(Gtk.Window):
             },
             "cover_path": self.current_cover_path,
             "segments": [
-                {"start": start, "end": end, "title": title}
-                for start, end, title in self.detected_segments
+                {"start": start, "end": end, "title": title, "enabled": enabled}
+                for start, end, title, enabled in self.detected_segments
             ],
         }
 
@@ -1809,13 +1869,17 @@ class ConcertSplitterWindow(Gtk.Window):
         for index, segment in enumerate(raw_segments, 1):
             if not isinstance(segment, dict):
                 raise ValueError(f"La piste {index} est invalide.")
-            start, end, title = segment.get("start"), segment.get("end"), segment.get("title")
+            start = segment.get("start")
+            end = segment.get("end")
+            title = segment.get("title")
+            enabled = segment.get("enabled", True)
             if (
                 isinstance(start, bool)
                 or not isinstance(start, (int, float))
                 or isinstance(end, bool)
                 or not isinstance(end, (int, float))
                 or not isinstance(title, str)
+                or type(enabled) is not bool
             ):
                 raise ValueError(f"Les données de la piste {index} sont invalides.")
             try:
@@ -1825,7 +1889,7 @@ class ConcertSplitterWindow(Gtk.Window):
                 raise ValueError(f"Les données de la piste {index} sont invalides.") from None
             if not math.isfinite(start) or not math.isfinite(end) or start < 0 or end <= start:
                 raise ValueError(f"Les données de la piste {index} sont invalides.")
-            segments.append((float(start), float(end), title))
+            segments.append((float(start), float(end), title, enabled))
 
         return {
             "source_file": source_file,
@@ -1864,12 +1928,12 @@ class ConcertSplitterWindow(Gtk.Window):
             if not waveform_peaks:
                 raise RuntimeError("Impossible de générer l'onde sonore depuis le fichier audio source.")
             adjusted_segments = []
-            for start, end, title in project["segments"]:
+            for start, end, title, enabled in project["segments"]:
                 if start >= duration:
                     raise ValueError("Une piste du projet dépasse la durée du fichier audio source.")
                 if end > duration:
                     end = duration
-                adjusted_segments.append((start, end, title))
+                adjusted_segments.append((start, end, title, enabled))
             project["segments"] = adjusted_segments
             if project["cover_bytes"] is not None:
                 restored_cover_path = os.path.join(self.temp_dir, "cover_restored.jpg")
@@ -1984,6 +2048,7 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_web_cover.set_sensitive(s)
         self.btn_paste_cover.set_sensitive(s)
         self.btn_extract.set_sensitive(s and has)
+        self.btn_clean_short.set_sensitive(s and has)
         self.btn_paste_list.set_sensitive(s and has)
         self.btn_undo.set_sensitive(s and bool(self.undo_stack))
         self.btn_wave_zoom.set_sensitive(s and self.selected_track_idx >= 0 and bool(self.waveform_peaks))
@@ -1992,7 +2057,7 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_save_project.set_sensitive(s)
         self.btn_open_project.set_sensitive(s)
         if not s:
-            for b in (self.btn_rename, self.btn_split, self.btn_merge, self.btn_delete, self.btn_preview_audio, self.btn_preview_end, self.btn_preview_cursor, self.btn_start_minus, self.btn_start_plus, self.btn_end_minus, self.btn_end_plus):
+            for b in (self.btn_rename, self.btn_split, self.btn_merge, self.btn_delete, self.btn_clean_short, self.btn_preview_audio, self.btn_preview_end, self.btn_preview_cursor, self.btn_start_minus, self.btn_start_plus, self.btn_end_minus, self.btn_end_plus):
                 b.set_sensitive(False)
 
     def format_time(self, sec):
@@ -2121,8 +2186,10 @@ class ConcertSplitterWindow(Gtk.Window):
 
     def _populate_tree(self, segs, total_dur):
         self.liststore.clear()
-        for i, (s, e, t) in enumerate(segs, 1):
-            self.liststore.append([f"{i:02d}", t, self.format_time(s), self.format_time(e), self.format_time(e - s)])
+        for i, (s, e, t, enabled) in enumerate(segs, 1):
+            self.liststore.append(
+                [enabled, f"{i:02d}", t, self.format_time(s), self.format_time(e), self.format_time(e - s)]
+            )
         self.lbl_summary.set_markup(f"<span foreground='#2e7d32'><b>{len(segs)} pistes</b> • Total : {self.format_time(total_dur)}</span>" if segs else "<span foreground='#c62828'>Aucune piste détectée</span>")
         if hasattr(self, "wave_image"):
             self.refresh_waveform_image()
@@ -2165,9 +2232,9 @@ class ConcertSplitterWindow(Gtk.Window):
                 self.set_progress(pulse=True, status="Analyse des chapitres...")
                 res = subprocess.run([ffp, "-v", "quiet", "-print_format", "json", "-show_chapters", tf], capture_output=True, text=True)
                 for i, ch in enumerate(json.loads(res.stdout).get("chapters", []), 1):
-                    segs.append((float(ch["start_time"]), float(ch["end_time"]), f"{i:02d} - {ch.get('tags', {}).get('title', f'Piste {i:02d}')}"))
+                    segs.append((float(ch["start_time"]), float(ch["end_time"]), f"{i:02d} - {ch.get('tags', {}).get('title', f'Piste {i:02d}')}", True))
                 if not segs and tdur > 0:
-                    segs.append((0.0, tdur, "Piste 01"))
+                    segs.append((0.0, tdur, "Piste 01", True))
             else:
                 th, du, mt = int(self.spin_thresh.get_value()), self.spin_dur.get_value(), float(self.spin_min_track.get_value())
                 self.set_progress(pulse=True, status="Détection des silences...")
@@ -2198,7 +2265,7 @@ class ConcertSplitterWindow(Gtk.Window):
                     cuts.pop()
                 cuts.append(tdur)
                 for i in range(len(cuts) - 1):
-                    segs.append((cuts[i], cuts[i+1], f"Piste {i+1:02d}"))
+                    segs.append((cuts[i], cuts[i+1], f"Piste {i+1:02d}", True))
             self.set_progress(pulse=True, status="Génération de l'onde sonore...")
             self.waveform_peaks = self.compute_waveform(ffm, tf, num_bins=12000)
             GLib.idle_add(self.refresh_waveform_image)
@@ -2221,6 +2288,11 @@ class ConcertSplitterWindow(Gtk.Window):
 
     def run_extraction(self):
         try:
+            export_segments = [
+                segment for segment in self.detected_segments if segment[3]
+            ]
+            if not export_segments:
+                raise ValueError("Aucune piste n'est cochée pour l'export.")
             ffm, _ = self.ensure_ffmpeg()
             fmt = self.combo_fmt.get_active_text()
             if fmt not in EXPORT_FORMATS:
@@ -2261,8 +2333,8 @@ class ConcertSplitterWindow(Gtk.Window):
                     "opus": ["-c:a", "libopus", "-b:a", "192k"],
                 }[fmt]
             )
-            tot = len(self.detected_segments)
-            for i, (s, e, title) in enumerate(self.detected_segments, 1):
+            tot = len(export_segments)
+            for i, (s, e, title, _) in enumerate(export_segments, 1):
                 self.set_progress((i - 1) / tot, f"Extraction ({i}/{tot}) : {title}.{output_ext}", False)
                 af = []
                 if not copy_mode:
@@ -2277,7 +2349,8 @@ class ConcertSplitterWindow(Gtk.Window):
                     meta.extend(["-metadata", f"artist={artist}", "-metadata", f"album_artist={artist}"])
                 if year:
                     meta.extend(["-metadata", f"date={year}"])
-                out_f = os.path.join(out_dir, f"{self.sanitize_filename(title)}.{output_ext}")
+                out_name = self.sanitize_filename(f"{i:02d} - {clean_t}")
+                out_f = os.path.join(out_dir, f"{out_name}.{output_ext}")
                 if cov:
                     cover_args = [
                         "-map", "0:a", "-map", "1:v", "-c:v", "mjpeg",
