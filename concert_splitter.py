@@ -4,6 +4,8 @@ EXPORT_FORMATS = ("mp3", "flac", "m4a", "opus", DIRECT_COPY_FORMAT)
 COVER_COMPATIBLE_FORMATS = ("mp3", "m4a", "mp4", "flac")
 
 import array
+import base64
+import binascii
 import cairo
 import atexit
 import datetime
@@ -107,6 +109,7 @@ class ConcertSplitterWindow(Gtk.Window):
         atexit.register(self.cleanup_temp)
         self.cached_url = None
         self.cached_downloaded_file = None
+        self._restoring_project_data = False
         self.current_target_file = None
         self.current_cover_path = None
         self.current_project_path = None
@@ -1636,6 +1639,10 @@ class ConcertSplitterWindow(Gtk.Window):
         project = {
             "format_version": 1,
             "source_file": os.path.abspath(source_file),
+            "source_mode": (
+                "url" if self.source_stack.get_visible_child_name() == "url" else "local"
+            ),
+            "source_url": self.entry_url.get_text().strip(),
             "output_dir": self.entry_out.get_text(),
             "metadata": {
                 "artist": self.entry_artist.get_text(),
@@ -1654,6 +1661,9 @@ class ConcertSplitterWindow(Gtk.Window):
 
         temp_path = None
         try:
+            if self.current_cover_path and os.path.isfile(self.current_cover_path):
+                with open(self.current_cover_path, "rb") as cover_file:
+                    project["cover_base64"] = base64.b64encode(cover_file.read()).decode("ascii")
             project_dir = os.path.dirname(os.path.abspath(filepath))
             fd, temp_path = tempfile.mkstemp(prefix=".csplit-", suffix=".tmp", dir=project_dir)
             with os.fdopen(fd, "w", encoding="utf-8") as project_file:
@@ -1698,12 +1708,30 @@ class ConcertSplitterWindow(Gtk.Window):
             return False
 
         if not os.path.isfile(project["source_file"]):
-            self.show_error(
-                "Le fichier audio source du projet est introuvable :\n"
-                f"{project['source_file']}\n"
-                "Replacez le fichier à cet emplacement ou choisissez un autre projet."
-            )
-            return False
+            if project["source_url"]:
+                dialog = Gtk.MessageDialog(
+                    transient_for=self,
+                    flags=0,
+                    message_type=Gtk.MessageType.QUESTION,
+                    buttons=Gtk.ButtonsType.YES_NO,
+                    text="La source du projet est introuvable.",
+                )
+                dialog.format_secondary_text(
+                    f"{project['source_file']}\n\n"
+                    "Souhaitez-vous la retélécharger depuis cette URL ?\n"
+                    f"{project['source_url']}"
+                )
+                response = dialog.run()
+                dialog.destroy()
+                if response != Gtk.ResponseType.YES:
+                    return False
+            else:
+                self.show_error(
+                    "Le fichier audio source du projet est introuvable :\n"
+                    f"{project['source_file']}\n"
+                    "Replacez le fichier à cet emplacement ou choisissez un autre projet."
+                )
+                return False
 
         project["project_path"] = os.path.abspath(filepath)
         self.stop_audio_preview()
@@ -1725,6 +1753,14 @@ class ConcertSplitterWindow(Gtk.Window):
         source_file = os.path.expanduser(source_file)
         if not os.path.isabs(source_file):
             source_file = os.path.abspath(os.path.join(os.path.dirname(filepath), source_file))
+
+        source_mode = project.get("source_mode", "local")
+        if not isinstance(source_mode, str) or source_mode not in ("url", "local"):
+            raise ValueError(f"Mode de source non pris en charge : {source_mode!r}.")
+        source_url = project.get("source_url", "")
+        if not isinstance(source_url, str):
+            raise ValueError("L'URL de la source du projet doit être du texte.")
+        source_url = source_url.strip()
 
         if "output_dir" in project:
             output_dir = project["output_dir"]
@@ -1754,6 +1790,18 @@ class ConcertSplitterWindow(Gtk.Window):
             if not os.path.isabs(cover_path):
                 cover_path = os.path.abspath(os.path.join(os.path.dirname(filepath), cover_path))
 
+        cover_bytes = None
+        cover_base64 = project.get("cover_base64")
+        if cover_base64 is not None:
+            if not isinstance(cover_base64, str):
+                raise ValueError("Les données Base64 de la pochette doivent être du texte.")
+            try:
+                cover_bytes = base64.b64decode(cover_base64, validate=True)
+            except (binascii.Error, ValueError):
+                raise ValueError("Les données Base64 de la pochette sont invalides.") from None
+            if not cover_bytes:
+                raise ValueError("La pochette intégrée au projet est vide.")
+
         raw_segments = project.get("segments")
         if not isinstance(raw_segments, list):
             raise ValueError("La liste des pistes est absente ou invalide.")
@@ -1781,23 +1829,57 @@ class ConcertSplitterWindow(Gtk.Window):
 
         return {
             "source_file": source_file,
+            "source_mode": source_mode,
+            "source_url": source_url,
             "output_dir": output_dir,
             "metadata": metadata,
             "cover_path": cover_path,
+            "cover_bytes": cover_bytes,
             "segments": segments,
         }
 
     def _load_project_data(self, project):
         try:
             ffmpeg_bin, ffprobe_bin = self.ensure_ffmpeg()
+            if not os.path.isfile(project["source_file"]) and project["source_url"]:
+                self._restoring_project_data = True
+                try:
+                    downloaded_file = self.download_from_url(
+                        self.get_ytdlp_executable(),
+                        ffmpeg_bin,
+                        project["source_url"],
+                        update_cover=False,
+                    )
+                finally:
+                    self._restoring_project_data = False
+                if not downloaded_file or not os.path.isfile(downloaded_file):
+                    raise RuntimeError("Le téléchargement n'a produit aucun fichier audio exploitable.")
+                project["source_file"] = downloaded_file
+
             duration = self.get_duration(ffprobe_bin, project["source_file"])
             if not math.isfinite(duration) or duration <= 0:
                 raise ValueError("La durée du fichier audio source est invalide.")
-            if any(end > duration + 0.1 for _, end, _ in project["segments"]):
-                raise ValueError("Une piste du projet dépasse la durée du fichier audio source.")
+            self.total_duration = duration
             waveform_peaks = self.compute_waveform(ffmpeg_bin, project["source_file"], num_bins=12000)
             if not waveform_peaks:
                 raise RuntimeError("Impossible de générer l'onde sonore depuis le fichier audio source.")
+            adjusted_segments = []
+            for start, end, title in project["segments"]:
+                if start >= duration:
+                    raise ValueError("Une piste du projet dépasse la durée du fichier audio source.")
+                if end > duration:
+                    end = duration
+                adjusted_segments.append((start, end, title))
+            project["segments"] = adjusted_segments
+            if project["cover_bytes"] is not None:
+                restored_cover_path = os.path.join(self.temp_dir, "cover_restored.jpg")
+                with open(restored_cover_path, "wb") as cover_file:
+                    cover_file.write(project["cover_bytes"])
+                try:
+                    GdkPixbuf.Pixbuf.new_from_file(restored_cover_path)
+                except GLib.Error as error:
+                    raise ValueError("La pochette intégrée au projet n'est pas une image valide.") from error
+                project["restored_cover_path"] = restored_cover_path
             GLib.idle_add(self._apply_loaded_project, project, duration, waveform_peaks)
         except Exception as error:
             self.set_progress(0.0, "Erreur de chargement du projet", False)
@@ -1810,18 +1892,27 @@ class ConcertSplitterWindow(Gtk.Window):
         self.stop_audio_preview()
         self.current_target_file = project["source_file"]
         self.current_project_path = project["project_path"]
-        self.cached_url = None
-        self.cached_downloaded_file = None
+        if project["source_mode"] == "url":
+            self.cached_url = project["source_url"]
+            self.cached_downloaded_file = self.current_target_file
+        else:
+            self.cached_url = None
+            self.cached_downloaded_file = None
         self.entry_file.set_text(self.current_target_file)
+        self.entry_url.set_text(project["source_url"])
         self.entry_out.set_text(project["output_dir"])
-        self.source_stack.set_visible_child_name("file")
+        self.source_stack.set_visible_child_name(
+            "url" if project["source_mode"] == "url" else "file"
+        )
         self.entry_artist.set_text(metadata["artist"])
         self.entry_album.set_text(metadata["album"])
         self.entry_year.set_text(metadata["year"])
         self.combo_fmt.set_active(EXPORT_FORMATS.index(metadata["export_format"]))
         self.chk_fade.set_active(metadata["fade"])
         self.chk_norm.set_active(metadata["normalize"])
-        cover_path = project["cover_path"]
+        cover_path = project.get("restored_cover_path")
+        if not (cover_path and os.path.isfile(cover_path)):
+            cover_path = project["cover_path"]
         self.current_cover_path = None
         self.update_cover_preview(cover_path if cover_path and os.path.isfile(cover_path) else None)
         self.total_duration = duration
@@ -1970,13 +2061,30 @@ class ConcertSplitterWindow(Gtk.Window):
         res = subprocess.run([ffprobe_bin, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", fp], capture_output=True, text=True)
         return float(res.stdout.strip())
 
-    def download_from_url(self, ytdlp_bin, ffmpeg_bin, url):
+    def download_from_url(self, ytdlp_bin, ffmpeg_bin, url, update_cover=True):
         if self.cached_url == url and self.cached_downloaded_file and os.path.isfile(self.cached_downloaded_file):
             return self.cached_downloaded_file
         for f in os.listdir(self.temp_dir):
             os.remove(os.path.join(self.temp_dir, f))
         self.set_progress(0.0, "Connexion à la plateforme...", pulse=True)
-        cmd = [ytdlp_bin, "--ffmpeg-location", os.path.dirname(ffmpeg_bin), "-f", "bestaudio/best", "--embed-chapters", "--write-thumbnail", "--convert-thumbnails", "jpg", "--no-playlist", "--newline", "-o", os.path.join(self.temp_dir, "%(title)s.%(ext)s"), url]
+        cmd = [
+            ytdlp_bin,
+            "--ffmpeg-location",
+            os.path.dirname(ffmpeg_bin),
+            "-f",
+            "bestaudio/best",
+        ]
+        if self._restoring_project_data:
+            cmd.append("--no-write-thumbnail")
+        else:
+            cmd.extend(["--embed-chapters", "--write-thumbnail", "--convert-thumbnails", "jpg"])
+        cmd.extend([
+            "--no-playlist",
+            "--newline",
+            "-o",
+            os.path.join(self.temp_dir, "%(title)s.%(ext)s"),
+            url,
+        ])
         p = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
@@ -2006,7 +2114,7 @@ class ConcertSplitterWindow(Gtk.Window):
                 thumb_f = fp
             else:
                 audio_f = fp
-        if thumb_f:
+        if thumb_f and update_cover:
             self.update_cover_preview(thumb_f)
         self.cached_url, self.cached_downloaded_file = url, audio_f
         return audio_f
