@@ -1,4 +1,4 @@
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.4.0"
 DIRECT_COPY_FORMAT = "Copie directe (sans perte)"
 EXPORT_FORMATS = ("mp3", "flac", "m4a", "opus", DIRECT_COPY_FORMAT)
 COVER_COMPATIBLE_FORMATS = ("mp3", "m4a", "mp4", "flac")
@@ -1373,6 +1373,50 @@ class ConcertSplitterWindow(Gtk.Window):
         self.set_buttons_sensitive(True)
         return True
 
+    def _parse_tracklist_timestamp(self, value):
+        parts = [int(part) for part in value.split(":")]
+        if len(parts) == 2:
+            minutes, seconds = parts
+            if seconds >= 60:
+                return None
+            return minutes * 60 + seconds
+        if len(parts) == 3:
+            hours, minutes, seconds = parts
+            if minutes >= 60 or seconds >= 60:
+                return None
+            return hours * 3600 + minutes * 60 + seconds
+        return None
+
+    def _clean_tracklist_title(self, line, timestamp_match=None):
+        if timestamp_match:
+            line = timestamp_match.group("title")
+
+        line = re.sub(
+            r"^\s*(?:encore|tracklist|setlist|set\s+\d+)\s*:\s*",
+            "",
+            line,
+            flags=re.IGNORECASE,
+        )
+        line = re.sub(
+            r"^\s*(?:#\s*\d{1,3}\s*|\d{1,3}\s*[.)-]\s*)",
+            "",
+            line,
+        )
+        line = re.sub(
+            r"\s*[\[(]\s*\d+:\d{2}(?::\d{2})?\s*[\])]\s*$",
+            "",
+            line,
+        )
+        line = re.sub(r"\b\d+:\d{2}(?::\d{2})?\b", "", line)
+        line = re.sub(
+            r"\s*[\[(]\s*(?:official\s+video|hd|live)\s*[\])]",
+            "",
+            line,
+            flags=re.IGNORECASE,
+        )
+        line = re.sub(r"\bsong\s+played\s+from\s+tape\b", "", line, flags=re.IGNORECASE)
+        return re.sub(r"[\s\-–—|:]+$", "", line).strip(" \t-–—|:")
+
     def on_paste_list_clicked(self, widget):
         if not self.detected_segments:
             return
@@ -1382,7 +1426,18 @@ class ConcertSplitterWindow(Gtk.Window):
         box = dialog.get_content_area()
         box.set_spacing(8)
         box.set_border_width(12)
-        box.pack_start(Gtk.Label(label=f"Collez la liste des morceaux (1 par ligne — {len(self.detected_segments)} pistes) :", xalign=0), False, False, 0)
+        box.pack_start(
+            Gtk.Label(
+                label=(
+                    "Collez une tracklist (avec minutages pour recréer les pistes, "
+                    f"sinon titres seuls — {len(self.detected_segments)} pistes actuelles) :"
+                ),
+                xalign=0,
+            ),
+            False,
+            False,
+            0,
+        )
         scrolled = Gtk.ScrolledWindow()
         scrolled.set_shadow_type(Gtk.ShadowType.IN)
         box.pack_start(scrolled, True, True, 0)
@@ -1392,18 +1447,83 @@ class ConcertSplitterWindow(Gtk.Window):
         if dialog.run() == Gtk.ResponseType.OK:
             buf = textview.get_buffer()
             raw = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
-            cleaned = []
-            for line in [l.strip() for l in raw.splitlines() if l.strip()]:
-                line = re.sub(r"\[?\b\d{1,2}:\d{2}(?::\d{2})?\b\]?", "", line)
-                line = re.sub(r"^\d+[\.\-\)\s]+", "", line).strip(" -–—\t")
-                if line:
-                    cleaned.append(line)
-            if cleaned:
+            timestamp_pattern = re.compile(
+                r"^\s*(?:#\s*\d{1,3}\s*|\d{1,3}\s*[.)-]\s*)?"
+                r"(?:\[(?P<bracketed>\d+:\d{2}(?::\d{2})?)\]"
+                r"|(?P<plain>\d+:\d{2}(?::\d{2})?))"
+                r"\s*(?:[-–—|:]\s*)?(?P<title>.*)$"
+            )
+            entries = []
+            for line in raw.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                match = timestamp_pattern.match(line)
+                timestamp = None
+                if match:
+                    timestamp = self._parse_tracklist_timestamp(
+                        match.group("bracketed") or match.group("plain")
+                    )
+                title = self._clean_tracklist_title(
+                    line,
+                    match if timestamp is not None else None,
+                )
+                if title:
+                    entries.append((timestamp, title))
+
+            timed_entries = [(stamp, title) for stamp, title in entries if stamp is not None]
+            updated_segments = list(self.detected_segments)
+            if len(timed_entries) >= 2:
+                timed_entries = [
+                    (stamp, title)
+                    for stamp, title in timed_entries
+                    if 0 <= stamp < self.total_duration
+                ]
+                timed_entries.sort(key=lambda entry: entry[0])
+
+                unique_entries = []
+                seen_timestamps = set()
+                for stamp, title in timed_entries:
+                    if stamp not in seen_timestamps:
+                        unique_entries.append((stamp, title))
+                        seen_timestamps.add(stamp)
+
+                updated_segments = []
+                for idx, (stamp, title) in enumerate(unique_entries):
+                    end = (
+                        unique_entries[idx + 1][0]
+                        if idx + 1 < len(unique_entries)
+                        else self.total_duration
+                    )
+                    if end > stamp:
+                        updated_segments.append(
+                            (stamp, end, f"{len(updated_segments)+1:02d} - {title}", True)
+                        )
+                if not updated_segments:
+                    self.set_progress(
+                        1.0,
+                        "Aucun minutage de la tracklist ne correspond à la durée du fichier.",
+                        False,
+                    )
+                    dialog.destroy()
+                    return
+            else:
+                titles = [title for _, title in entries]
+                for idx in range(min(len(titles), len(updated_segments))):
+                    start, end, _, enabled = updated_segments[idx]
+                    updated_segments[idx] = (
+                        start,
+                        end,
+                        f"{idx+1:02d} - {titles[idx]}",
+                        enabled,
+                    )
+
+            if updated_segments != self.detected_segments:
                 self.save_undo_state()
-            for idx in range(min(len(cleaned), len(self.detected_segments))):
-                s, e, _, enabled = self.detected_segments[idx]
-                self.detected_segments[idx] = (s, e, f"{idx+1:02d} - {cleaned[idx]}", enabled)
-            self._populate_tree(self.detected_segments, self.total_duration)
+                self.detected_segments = updated_segments
+                self.selected_track_idx = -1
+                self._populate_tree(self.detected_segments, self.total_duration)
+                self.set_buttons_sensitive(True)
         dialog.destroy()
 
     def set_default_cover_icon(self):
