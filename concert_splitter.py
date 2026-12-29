@@ -1,4 +1,7 @@
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.3.0"
+DIRECT_COPY_FORMAT = "Copie directe (sans perte)"
+EXPORT_FORMATS = ("mp3", "flac", "m4a", "opus", DIRECT_COPY_FORMAT)
+COVER_COMPATIBLE_FORMATS = ("mp3", "m4a", "mp4", "flac")
 
 import array
 import cairo
@@ -532,10 +535,12 @@ class ConcertSplitterWindow(Gtk.Window):
         right_box.pack_start(box_audio_fx, False, False, 0)
 
         self.chk_fade = Gtk.CheckButton(label="Fondu doux (0,5 s début/fin)")
+        self.chk_fade.set_tooltip_text("Désactivé en copie directe, qui ne ré-encode pas l'audio.")
         self.chk_fade.set_active(True)
         box_audio_fx.pack_start(self.chk_fade, False, False, 0)
 
         self.chk_norm = Gtk.CheckButton(label="Normaliser le volume (EBU R128)")
+        self.chk_norm.set_tooltip_text("Désactivé en copie directe, qui ne ré-encode pas l'audio.")
         self.chk_norm.set_active(False)
         box_audio_fx.pack_start(self.chk_norm, False, False, 0)
 
@@ -551,9 +556,11 @@ class ConcertSplitterWindow(Gtk.Window):
 
         box_export.pack_start(Gtk.Label(label="Format :"), False, False, 0)
         self.combo_fmt = Gtk.ComboBoxText()
-        for fmt in ["mp3", "flac", "m4a", "opus"]:
+        for fmt in EXPORT_FORMATS:
             self.combo_fmt.append_text(fmt)
         self.combo_fmt.set_active(0)
+        self.combo_fmt.connect("changed", self.on_export_format_changed)
+        self.on_export_format_changed(self.combo_fmt)
         box_export.pack_start(self.combo_fmt, False, False, 0)
 
         self.btn_extract = Gtk.Button(label="Extraire les pistes")
@@ -572,6 +579,11 @@ class ConcertSplitterWindow(Gtk.Window):
     def on_wave_zoom_toggled(self, btn):
         self.wave_zoom_mode = btn.get_active()
         self.refresh_waveform_image()
+
+    def on_export_format_changed(self, combo):
+        copy_mode = combo.get_active_text() == DIRECT_COPY_FORMAT
+        self.chk_fade.set_sensitive(not copy_mode)
+        self.chk_norm.set_sensitive(not copy_mode)
 
     def _get_visible_time_range(self):
         if self.wave_zoom_mode and 0 <= self.selected_track_idx < len(self.detected_segments):
@@ -1618,6 +1630,7 @@ class ConcertSplitterWindow(Gtk.Window):
         project = {
             "format_version": 1,
             "source_file": os.path.abspath(source_file),
+            "output_dir": self.entry_out.get_text(),
             "metadata": {
                 "artist": self.entry_artist.get_text(),
                 "album": self.entry_album.get_text(),
@@ -1707,6 +1720,13 @@ class ConcertSplitterWindow(Gtk.Window):
         if not os.path.isabs(source_file):
             source_file = os.path.abspath(os.path.join(os.path.dirname(filepath), source_file))
 
+        if "output_dir" in project:
+            output_dir = project["output_dir"]
+            if not isinstance(output_dir, str):
+                raise ValueError("Le dossier de sortie du projet doit être du texte.")
+        else:
+            output_dir = os.path.join(os.path.expanduser("~"), "Musique", "Concerts")
+
         metadata = project.get("metadata")
         if not isinstance(metadata, dict):
             raise ValueError("Les métadonnées du projet sont absentes ou invalides.")
@@ -1714,7 +1734,7 @@ class ConcertSplitterWindow(Gtk.Window):
             if not isinstance(metadata.get(field), str):
                 raise ValueError(f"La métadonnée « {field} » doit être du texte.")
         export_format = metadata.get("export_format")
-        if export_format not in ("mp3", "flac", "m4a", "opus"):
+        if export_format not in EXPORT_FORMATS:
             raise ValueError(f"Format d'export non pris en charge : {export_format!r}.")
         for field in ("fade", "normalize"):
             if type(metadata.get(field)) is not bool:
@@ -1755,6 +1775,7 @@ class ConcertSplitterWindow(Gtk.Window):
 
         return {
             "source_file": source_file,
+            "output_dir": output_dir,
             "metadata": metadata,
             "cover_path": cover_path,
             "segments": segments,
@@ -1786,11 +1807,12 @@ class ConcertSplitterWindow(Gtk.Window):
         self.cached_url = None
         self.cached_downloaded_file = None
         self.entry_file.set_text(self.current_target_file)
+        self.entry_out.set_text(project["output_dir"])
         self.source_stack.set_visible_child_name("file")
         self.entry_artist.set_text(metadata["artist"])
         self.entry_album.set_text(metadata["album"])
         self.entry_year.set_text(metadata["year"])
-        self.combo_fmt.set_active(("mp3", "flac", "m4a", "opus").index(metadata["export_format"]))
+        self.combo_fmt.set_active(EXPORT_FORMATS.index(metadata["export_format"]))
         self.chk_fade.set_active(metadata["fade"])
         self.chk_norm.set_active(metadata["normalize"])
         cover_path = project["cover_path"]
@@ -2087,13 +2109,25 @@ class ConcertSplitterWindow(Gtk.Window):
         try:
             ffm, _ = self.ensure_ffmpeg()
             fmt = self.combo_fmt.get_active_text()
+            if fmt not in EXPORT_FORMATS:
+                raise ValueError(f"Format d'export invalide : {fmt!r}.")
+            copy_mode = fmt == DIRECT_COPY_FORMAT
+            output_ext = os.path.splitext(self.current_target_file)[1].lstrip(".").lower() if copy_mode else fmt
+            if not output_ext:
+                raise ValueError(
+                    "Impossible de déterminer l'extension du fichier audio source pour la copie directe."
+                )
             artist, album, year = self.entry_artist.get_text().strip(), self.entry_album.get_text().strip(), self.entry_year.get_text().strip()
             if not album:
                 album = os.path.splitext(os.path.basename(self.current_target_file))[0]
             out_dir = os.path.join(self.entry_out.get_text(), self.sanitize_filename(f"{artist} - {album}" if artist else album))
             os.makedirs(out_dir, exist_ok=True)
             cov = None
-            if self.current_cover_path and os.path.isfile(self.current_cover_path):
+            if (
+                self.current_cover_path
+                and os.path.isfile(self.current_cover_path)
+                and output_ext in COVER_COMPATIBLE_FORMATS
+            ):
                 cov = os.path.join(out_dir, "cover.jpg")
                 fd, tmp_cov = tempfile.mkstemp(prefix=".concert_splitter_cover-", suffix=".jpg", dir=out_dir)
                 os.close(fd)
@@ -2103,15 +2137,25 @@ class ConcertSplitterWindow(Gtk.Window):
                 finally:
                     if os.path.exists(tmp_cov):
                         os.remove(tmp_cov)
-            cargs = {"mp3": ["-c:a", "libmp3lame", "-q:a", "2"], "flac": ["-c:a", "flac"], "m4a": ["-c:a", "aac", "-b:a", "256k"], "opus": ["-c:a", "libopus", "-b:a", "192k"]}[fmt]
+            cargs = (
+                ["-c:a", "copy"]
+                if copy_mode
+                else {
+                    "mp3": ["-c:a", "libmp3lame", "-q:a", "2"],
+                    "flac": ["-c:a", "flac"],
+                    "m4a": ["-c:a", "aac", "-b:a", "256k"],
+                    "opus": ["-c:a", "libopus", "-b:a", "192k"],
+                }[fmt]
+            )
             tot = len(self.detected_segments)
             for i, (s, e, title) in enumerate(self.detected_segments, 1):
-                self.set_progress((i - 1) / tot, f"Extraction ({i}/{tot}) : {title}.{fmt}", False)
+                self.set_progress((i - 1) / tot, f"Extraction ({i}/{tot}) : {title}.{output_ext}", False)
                 af = []
-                if self.chk_norm.get_active():
-                    af.append("loudnorm=I=-16:TP=-1.5:LRA=11")
-                if self.chk_fade.get_active() and (e - s) > 2.0:
-                    af.append(f"afade=t=in:st=0:d=0.5,afade=t=out:st={max(0.0, e - s - 0.5):.3f}:d=0.5")
+                if not copy_mode:
+                    if self.chk_norm.get_active():
+                        af.append("loudnorm=I=-16:TP=-1.5:LRA=11")
+                    if self.chk_fade.get_active() and (e - s) > 2.0:
+                        af.append(f"afade=t=in:st=0:d=0.5,afade=t=out:st={max(0.0, e - s - 0.5):.3f}:d=0.5")
                 af_args = ["-af", ",".join(af)] if af else []
                 clean_t = re.sub(r"^\d+\s*-\s*", "", title).strip()
                 meta = ["-metadata", f"title={clean_t}", "-metadata", f"album={album}", "-metadata", f"track={i}/{tot}"]
@@ -2119,12 +2163,18 @@ class ConcertSplitterWindow(Gtk.Window):
                     meta.extend(["-metadata", f"artist={artist}", "-metadata", f"album_artist={artist}"])
                 if year:
                     meta.extend(["-metadata", f"date={year}"])
-                out_f = os.path.join(out_dir, f"{self.sanitize_filename(title)}.{fmt}")
-                if cov and fmt in ("mp3", "m4a", "flac"):
-                    cmd = [ffm, "-y", "-v", "error", "-ss", str(s), "-to", str(e), "-i", self.current_target_file, "-i", cov, "-map", "0:a", "-map", "1:v", "-c:v", "mjpeg", "-disposition:v", "attached_pic", "-id3v2_version", "3", *af_args, *meta, *cargs, out_f]
+                out_f = os.path.join(out_dir, f"{self.sanitize_filename(title)}.{output_ext}")
+                if cov:
+                    cover_args = [
+                        "-map", "0:a", "-map", "1:v", "-c:v", "mjpeg",
+                        "-disposition:v", "attached_pic",
+                    ]
+                    if output_ext in ("mp3", "m4a", "flac"):
+                        cover_args.extend(["-id3v2_version", "3"])
+                    cmd = [ffm, "-y", "-v", "error", "-ss", str(s), "-to", str(e), "-i", self.current_target_file, "-i", cov, *cover_args, *af_args, *meta, *cargs, out_f]
                 else:
                     cmd = [ffm, "-y", "-v", "error", "-ss", str(s), "-to", str(e), "-i", self.current_target_file, "-vn", *af_args, *meta, *cargs, out_f]
-                fd, tmp_out = tempfile.mkstemp(prefix=".concert_splitter-", suffix=f".{fmt}", dir=out_dir)
+                fd, tmp_out = tempfile.mkstemp(prefix=".concert_splitter-", suffix=f".{output_ext}", dir=out_dir)
                 os.close(fd)
                 cmd[-1] = tmp_out
                 try:
