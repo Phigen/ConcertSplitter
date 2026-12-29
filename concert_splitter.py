@@ -48,6 +48,9 @@ CUSTOM_CSS = b"""
 .pill-btn {
     border-radius: 6px;
 }
+.shortcuts-hint {
+    font-size: 11px;
+}
 """
 
 class ConcertSplitterWindow(Gtk.Window):
@@ -183,6 +186,20 @@ class ConcertSplitterWindow(Gtk.Window):
 
         sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=14)
         sidebar_scroll.add(sidebar)
+
+        project_buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        project_buttons.set_homogeneous(True)
+        sidebar.pack_start(project_buttons, False, False, 0)
+
+        self.btn_open_project = Gtk.Button(label="📂 Ouvrir projet")
+        self.btn_open_project.set_tooltip_text("Ouvrir une session de travail (.csplit.json).")
+        self.btn_open_project.connect("clicked", self.on_open_project_clicked)
+        project_buttons.pack_start(self.btn_open_project, True, True, 0)
+
+        self.btn_save_project = Gtk.Button(label="💾 Enregistrer")
+        self.btn_save_project.set_tooltip_text("Enregistrer la session de travail (Ctrl+S).")
+        self.btn_save_project.connect("clicked", self.on_save_project_clicked)
+        project_buttons.pack_start(self.btn_save_project, True, True, 0)
 
         # --- 1. SOURCE ---
         sidebar.pack_start(self._make_section_label("1. Source du concert"), False, False, 0)
@@ -351,18 +368,6 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_wave_zoom.connect("toggled", self.on_wave_zoom_toggled)
         hbox_right_top.pack_start(self.btn_wave_zoom, False, False, 6)
 
-        self.btn_save_project = Gtk.Button(label="💾 Projet")
-        self.btn_save_project.set_relief(Gtk.ReliefStyle.NONE)
-        self.btn_save_project.set_tooltip_text("Enregistrer la session de travail (Ctrl+S).")
-        self.btn_save_project.connect("clicked", self.on_save_project_clicked)
-        hbox_right_top.pack_start(self.btn_save_project, False, False, 0)
-
-        self.btn_open_project = Gtk.Button(label="📂 Ouvrir")
-        self.btn_open_project.set_relief(Gtk.ReliefStyle.NONE)
-        self.btn_open_project.set_tooltip_text("Ouvrir une session de travail (.csplit.json).")
-        self.btn_open_project.connect("clicked", self.on_open_project_clicked)
-        hbox_right_top.pack_start(self.btn_open_project, False, False, 0)
-
         self.lbl_summary = Gtk.Label(label="En attente d'analyse", xalign=1)
         self.lbl_summary.set_opacity(0.8)
         hbox_right_top.pack_end(self.lbl_summary, True, True, 0)
@@ -393,11 +398,12 @@ class ConcertSplitterWindow(Gtk.Window):
         right_box.pack_start(self.wave_eventbox, False, False, 0)
 
         shortcuts_hint = Gtk.Label(
-            label="Espace : Écouter/Stop • ←/→ : Curseur (±1s / Shift ±0,1s) "
-            "• S : Scinder • Suppr : Supprimer • Ctrl+Z : Annuler • Ctrl+S : Enregistrer"
+            label="Espace : Écouter/Stop • ←/→ : Curseur (±1s, +Shift ±0,1s) "
+            "• S : Scinder • Suppr : Supprimer • Ctrl+Z : Annuler • Ctrl+S : Sauver"
         )
+        shortcuts_hint.get_style_context().add_class("shortcuts-hint")
         shortcuts_hint.set_xalign(0)
-        shortcuts_hint.set_line_wrap(True)
+        shortcuts_hint.set_line_wrap(False)
         shortcuts_hint.set_opacity(0.65)
         shortcuts_hint.set_margin_start(4)
         shortcuts_hint.set_margin_top(2)
