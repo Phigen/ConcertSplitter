@@ -5,6 +5,7 @@ import cairo
 import atexit
 import datetime
 import json
+import math
 import os
 import platform
 import re
@@ -49,6 +50,7 @@ CUSTOM_CSS = b"""
 class ConcertSplitterWindow(Gtk.Window):
     def __init__(self):
         super().__init__(title=f"ConcertSplitter v{APP_VERSION}")
+        self.set_size_request(1100, 740)
         self.set_default_size(1040, 660)
         self.set_position(Gtk.WindowPosition.CENTER)
         self.connect("key-press-event", self.on_window_key_press)
@@ -101,6 +103,7 @@ class ConcertSplitterWindow(Gtk.Window):
         self.cached_downloaded_file = None
         self.current_target_file = None
         self.current_cover_path = None
+        self.current_project_path = None
         self.last_output_folder = None
         self.total_duration = 0.0
         self.detected_segments = []
@@ -345,6 +348,18 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_wave_zoom.connect("toggled", self.on_wave_zoom_toggled)
         hbox_right_top.pack_start(self.btn_wave_zoom, False, False, 6)
 
+        self.btn_save_project = Gtk.Button(label="💾 Projet")
+        self.btn_save_project.set_relief(Gtk.ReliefStyle.NONE)
+        self.btn_save_project.set_tooltip_text("Enregistrer la session de travail (Ctrl+S).")
+        self.btn_save_project.connect("clicked", self.on_save_project_clicked)
+        hbox_right_top.pack_start(self.btn_save_project, False, False, 0)
+
+        self.btn_open_project = Gtk.Button(label="📂 Ouvrir")
+        self.btn_open_project.set_relief(Gtk.ReliefStyle.NONE)
+        self.btn_open_project.set_tooltip_text("Ouvrir une session de travail (.csplit.json).")
+        self.btn_open_project.connect("clicked", self.on_open_project_clicked)
+        hbox_right_top.pack_start(self.btn_open_project, False, False, 0)
+
         self.lbl_summary = Gtk.Label(label="En attente d'analyse", xalign=1)
         self.lbl_summary.set_opacity(0.8)
         hbox_right_top.pack_end(self.lbl_summary, True, True, 0)
@@ -365,11 +380,26 @@ class ConcertSplitterWindow(Gtk.Window):
         self.wave_eventbox.connect("motion-notify-event", self.on_wave_motion)
         self.wave_eventbox.connect("leave-notify-event", self.on_wave_leave)
         self.wave_eventbox.connect("size-allocate", self.on_wave_resized)
-        self.wave_eventbox.set_tooltip_text("Clic gauche : sélectionner • Double-clic : scinder • Clic droit : supprimer ce passage")
+        self.wave_eventbox.set_tooltip_text(
+            "Clic gauche : sélectionner • Double-clic : scinder • Clic droit : supprimer ce passage\n"
+            "←/→ : déplacer le curseur (±1 s, Shift ±0,1 s) • S : scinder au curseur"
+        )
 
         self.wave_image = Gtk.Image()
         self.wave_eventbox.add(self.wave_image)
         right_box.pack_start(self.wave_eventbox, False, False, 0)
+
+        shortcuts_hint = Gtk.Label(
+            label="Espace : Écouter/Stop • ←/→ : Curseur (±1s / Shift ±0,1s) "
+            "• S : Scinder • Suppr : Supprimer • Ctrl+Z : Annuler • Ctrl+S : Enregistrer"
+        )
+        shortcuts_hint.set_xalign(0)
+        shortcuts_hint.set_line_wrap(True)
+        shortcuts_hint.set_opacity(0.65)
+        shortcuts_hint.set_margin_start(4)
+        shortcuts_hint.set_margin_top(2)
+        shortcuts_hint.set_margin_bottom(2)
+        right_box.pack_start(shortcuts_hint, False, False, 0)
 
         # Tableau des pistes (occupe tout l'espace central)
         scrolled = Gtk.ScrolledWindow()
@@ -416,6 +446,9 @@ class ConcertSplitterWindow(Gtk.Window):
         right_box.pack_start(box_tools_row1, False, False, 0)
 
         self.btn_preview_audio = Gtk.Button(label="▶ Début (8s)")
+        self.btn_preview_audio.set_tooltip_text(
+            "Pré-écouter le début de la piste sélectionnée (Espace si aucun curseur n'a été placé)."
+        )
         self.btn_preview_audio.set_sensitive(False)
         self.btn_preview_audio.connect("clicked", lambda w: self.on_preview_audio_clicked(w, mode="start"))
         box_tools_row1.pack_start(self.btn_preview_audio, False, False, 0)
@@ -426,7 +459,9 @@ class ConcertSplitterWindow(Gtk.Window):
         box_tools_row1.pack_start(self.btn_preview_end, False, False, 0)
 
         self.btn_preview_cursor = Gtk.Button(label="▶ Curseur (8s)")
-        self.btn_preview_cursor.set_tooltip_text("Écouter 8s à partir du dernier clic sur l'onde sonore (ou clic milieu sur l'onde)")
+        self.btn_preview_cursor.set_tooltip_text(
+            "Écouter 8 s à partir du curseur de l'onde sonore (Espace : écouter/stop)."
+        )
         self.btn_preview_cursor.set_sensitive(False)
         self.btn_preview_cursor.connect("clicked", lambda w: self.on_preview_audio_clicked(w, mode="cursor"))
         box_tools_row1.pack_start(self.btn_preview_cursor, False, False, 0)
@@ -454,6 +489,7 @@ class ConcertSplitterWindow(Gtk.Window):
         box_nudge.pack_start(self.btn_end_plus, False, False, 0)
 
         self.btn_split = Gtk.Button(label="✂️ Scinder")
+        self.btn_split.set_tooltip_text("Scinder la piste sélectionnée à un point choisi (S : scinder au curseur de l'onde).")
         self.btn_split.set_sensitive(False)
         self.btn_split.connect("clicked", self.on_split_clicked)
         box_tools_row1.pack_end(self.btn_split, False, False, 0)
@@ -477,6 +513,7 @@ class ConcertSplitterWindow(Gtk.Window):
         box_tools_row2.pack_start(self.btn_merge, False, False, 0)
 
         self.btn_delete = Gtk.Button(label="Supprimer")
+        self.btn_delete.set_tooltip_text("Supprimer la/les piste(s) sélectionnée(s) (Suppr).")
         self.btn_delete.get_style_context().add_class("destructive-action")
         self.btn_delete.set_sensitive(False)
         self.btn_delete.connect("clicked", self.on_delete_clicked)
@@ -785,20 +822,7 @@ class ConcertSplitterWindow(Gtk.Window):
             self.dragging_edge = None
             for idx, (s, e, title) in enumerate(self.detected_segments):
                 if s + 0.5 < click_time < e - 0.5:
-                    self.save_undo_state()
-                    clean_base = re.sub(r"^\d+\s*-\s*", "", title).strip()
-                    clean_base = re.sub(r"(?:\s*\(Partie\s*\d+\))+", "", clean_base).strip()
-                    if re.match(r"^Piste\s*\d+$", clean_base, re.IGNORECASE):
-                        part1 = (s, click_time, f"Piste {idx+1:02d}")
-                        part2 = (click_time, e, f"Piste {idx+2:02d}")
-                    else:
-                        part1 = (s, click_time, f"{idx+1:02d} - {clean_base} (Partie 1)")
-                        part2 = (click_time, e, f"{idx+2:02d} - {clean_base} (Partie 2)")
-                    new_list = self.detected_segments[:idx] + [part1, part2] + self.detected_segments[idx+1:]
-                    self.detected_segments = self._renumber_segments(new_list)
-                    self.selected_track_idx = idx
-                    self._populate_tree(self.detected_segments, self.total_duration)
-                    self.set_buttons_sensitive(True)
+                    self._split_segment_at_time(idx, click_time)
                     return
             # Double-clic dans une zone vide : créer une nouvelle piste dans cet espace
             gap_start, gap_end, insert_pos = 0.0, self.total_duration, len(self.detected_segments)
@@ -1294,6 +1318,27 @@ class ConcertSplitterWindow(Gtk.Window):
                 self.show_error(str(err))
         dialog.destroy()
 
+    def _split_segment_at_time(self, idx, cut_time):
+        start, end, title = self.detected_segments[idx]
+        if not (start + 0.5 < cut_time < end - 0.5):
+            return False
+
+        self.save_undo_state()
+        clean_base = re.sub(r"^\d+\s*-\s*", "", title).strip()
+        clean_base = re.sub(r"(?:\s*\(Partie\s*\d+\))+", "", clean_base).strip()
+        if re.match(r"^Piste\s*\d+$", clean_base, re.IGNORECASE):
+            part1 = (start, cut_time, f"Piste {idx+1:02d}")
+            part2 = (cut_time, end, f"Piste {idx+2:02d}")
+        else:
+            part1 = (start, cut_time, f"{idx+1:02d} - {clean_base} (Partie 1)")
+            part2 = (cut_time, end, f"{idx+2:02d} - {clean_base} (Partie 2)")
+        new_list = self.detected_segments[:idx] + [part1, part2] + self.detected_segments[idx+1:]
+        self.detected_segments = self._renumber_segments(new_list)
+        self.selected_track_idx = idx
+        self._populate_tree(self.detected_segments, self.total_duration)
+        self.set_buttons_sensitive(True)
+        return True
+
     def on_paste_list_clicked(self, widget):
         if not self.detected_segments:
             return
@@ -1407,11 +1452,65 @@ class ConcertSplitterWindow(Gtk.Window):
         self.set_buttons_sensitive(True)
 
     def on_window_key_press(self, widget, event):
+        if self._text_editor_has_focus():
+            return False
+
         if (event.state & Gdk.ModifierType.CONTROL_MASK) and event.keyval in (Gdk.KEY_z, Gdk.KEY_Z):
             if self.undo_stack and self.btn_undo.get_sensitive():
                 self.on_undo_clicked(None)
                 return True
+        if (event.state & Gdk.ModifierType.CONTROL_MASK) and event.keyval in (Gdk.KEY_s, Gdk.KEY_S):
+            self.on_save_project_clicked(None)
+            return True
+
+        if event.keyval == Gdk.KEY_space:
+            if self._preview_is_running():
+                self.on_preview_audio_clicked(None, mode="cursor")
+                return True
+            if not self.current_target_file:
+                return False
+            if self.last_wave_click_time is not None:
+                self.on_preview_audio_clicked(None, mode="cursor")
+                return True
+            if 0 <= self.selected_track_idx < len(self.detected_segments):
+                self.on_preview_audio_clicked(None, mode="start")
+                return True
+            return False
+
+        if event.keyval in (Gdk.KEY_Left, Gdk.KEY_Right) and self.total_duration > 0:
+            delta = 0.1 if event.state & Gdk.ModifierType.SHIFT_MASK else 1.0
+            if event.keyval == Gdk.KEY_Left:
+                delta = -delta
+            self._move_wave_cursor(delta)
+            return True
+
+        if event.keyval in (Gdk.KEY_s, Gdk.KEY_S) and self.last_wave_click_time is not None:
+            for idx, (start, end, _) in enumerate(self.detected_segments):
+                if start <= self.last_wave_click_time <= end:
+                    return self._split_segment_at_time(idx, self.last_wave_click_time)
+
+        if event.keyval == Gdk.KEY_Delete:
+            _, paths = self.treeview.get_selection().get_selected_rows()
+            if paths:
+                self.on_delete_clicked(None)
+                return True
         return False
+
+    def _text_editor_has_focus(self):
+        focused = self.get_focus()
+        return isinstance(focused, (Gtk.Entry, Gtk.TextView))
+
+    def _move_wave_cursor(self, delta):
+        if self.last_wave_click_time is None:
+            if 0 <= self.selected_track_idx < len(self.detected_segments):
+                self.last_wave_click_time = self.detected_segments[self.selected_track_idx][0]
+            else:
+                self.last_wave_click_time = 0.0
+        self.last_wave_click_time = max(
+            0.0, min(self.total_duration, self.last_wave_click_time + delta)
+        )
+        self.btn_preview_cursor.set_sensitive(True)
+        self.refresh_waveform_image()
 
     def on_title_edited(self, widget, path, new_text):
         if new_text.strip():
@@ -1439,7 +1538,7 @@ class ConcertSplitterWindow(Gtk.Window):
         self.set_buttons_sensitive(True)
 
     def on_tree_key_press(self, widget, event):
-        if event.keyval == Gdk.KEY_Delete:
+        if event.keyval == Gdk.KEY_Delete and not self._text_editor_has_focus():
             self.on_delete_clicked(None)
             return True
         return False
@@ -1478,6 +1577,236 @@ class ConcertSplitterWindow(Gtk.Window):
         if d.run() == Gtk.ResponseType.OK:
             self.entry_file.set_text(d.get_filename())
         d.destroy()
+
+    def on_save_project_clicked(self, widget):
+        source_file = self.current_target_file
+        if not source_file or not os.path.isfile(source_file):
+            self.show_error("Aucun fichier audio source valide à enregistrer dans le projet.")
+            return
+
+        if self.current_project_path:
+            self.save_project_to_path(self.current_project_path)
+            return
+
+        project_name = self.entry_album.get_text().strip()
+        if not project_name:
+            project_name = os.path.splitext(os.path.basename(source_file))[0]
+        chooser = Gtk.FileChooserDialog(
+            title="Enregistrer le projet",
+            parent=self,
+            action=Gtk.FileChooserAction.SAVE,
+        )
+        chooser.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_SAVE, Gtk.ResponseType.OK)
+        chooser.set_do_overwrite_confirmation(True)
+        chooser.set_current_name(f"{self.sanitize_filename(project_name)}.csplit.json")
+        project_filter = Gtk.FileFilter()
+        project_filter.set_name("Projets ConcertSplitter (*.csplit.json)")
+        project_filter.add_pattern("*.csplit.json")
+        chooser.add_filter(project_filter)
+        if chooser.run() == Gtk.ResponseType.OK:
+            self.save_project_to_path(chooser.get_filename())
+        chooser.destroy()
+
+    def save_project_to_path(self, filepath):
+        source_file = self.current_target_file
+        if not source_file or not os.path.isfile(source_file):
+            self.show_error("Aucun fichier audio source valide à enregistrer dans le projet.")
+            return False
+
+        if not filepath.lower().endswith(".csplit.json"):
+            filepath += ".csplit.json"
+        project = {
+            "format_version": 1,
+            "source_file": os.path.abspath(source_file),
+            "metadata": {
+                "artist": self.entry_artist.get_text(),
+                "album": self.entry_album.get_text(),
+                "year": self.entry_year.get_text(),
+                "export_format": self.combo_fmt.get_active_text(),
+                "fade": self.chk_fade.get_active(),
+                "normalize": self.chk_norm.get_active(),
+            },
+            "cover_path": self.current_cover_path,
+            "segments": [
+                {"start": start, "end": end, "title": title}
+                for start, end, title in self.detected_segments
+            ],
+        }
+
+        temp_path = None
+        try:
+            project_dir = os.path.dirname(os.path.abspath(filepath))
+            fd, temp_path = tempfile.mkstemp(prefix=".csplit-", suffix=".tmp", dir=project_dir)
+            with os.fdopen(fd, "w", encoding="utf-8") as project_file:
+                json.dump(project, project_file, ensure_ascii=False, indent=2)
+                project_file.write("\n")
+            os.replace(temp_path, filepath)
+        except (OSError, TypeError, ValueError) as error:
+            if temp_path and os.path.exists(temp_path):
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
+            self.show_error(f"Impossible d'enregistrer le projet :\n{error}")
+            return False
+
+        self.current_project_path = os.path.abspath(filepath)
+        self.set_progress(1.0, f"Projet enregistré : {os.path.basename(filepath)}", False)
+        return True
+
+    def on_open_project_clicked(self, widget):
+        chooser = Gtk.FileChooserDialog(
+            title="Ouvrir un projet",
+            parent=self,
+            action=Gtk.FileChooserAction.OPEN,
+        )
+        chooser.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OPEN, Gtk.ResponseType.OK)
+        project_filter = Gtk.FileFilter()
+        project_filter.set_name("Projets ConcertSplitter (*.csplit.json)")
+        project_filter.add_pattern("*.csplit.json")
+        chooser.add_filter(project_filter)
+        if chooser.run() == Gtk.ResponseType.OK:
+            self.open_project_from_path(chooser.get_filename())
+        chooser.destroy()
+
+    def open_project_from_path(self, filepath):
+        try:
+            with open(filepath, "r", encoding="utf-8") as project_file:
+                raw_project = json.load(project_file)
+            project = self._validate_project(raw_project, filepath)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
+            self.show_error(f"Impossible d'ouvrir le projet :\n{error}")
+            return False
+
+        if not os.path.isfile(project["source_file"]):
+            self.show_error(
+                "Le fichier audio source du projet est introuvable :\n"
+                f"{project['source_file']}\n"
+                "Replacez le fichier à cet emplacement ou choisissez un autre projet."
+            )
+            return False
+
+        project["project_path"] = os.path.abspath(filepath)
+        self.stop_audio_preview()
+        self.cancel_requested = False
+        self.set_buttons_sensitive(False)
+        self.set_progress(pulse=True, status="Chargement du projet et de l'onde sonore...")
+        threading.Thread(target=self._load_project_data, args=(project,), daemon=True).start()
+        return True
+
+    def _validate_project(self, project, filepath):
+        if not isinstance(project, dict):
+            raise ValueError("Le contenu JSON doit être un objet de projet.")
+        if type(project.get("format_version")) is not int or project["format_version"] != 1:
+            raise ValueError(f"Version de projet non prise en charge : {project.get('format_version')!r}.")
+
+        source_file = project.get("source_file")
+        if not isinstance(source_file, str) or not source_file.strip():
+            raise ValueError("Le chemin du fichier audio source est absent ou invalide.")
+        source_file = os.path.expanduser(source_file)
+        if not os.path.isabs(source_file):
+            source_file = os.path.abspath(os.path.join(os.path.dirname(filepath), source_file))
+
+        metadata = project.get("metadata")
+        if not isinstance(metadata, dict):
+            raise ValueError("Les métadonnées du projet sont absentes ou invalides.")
+        for field in ("artist", "album", "year"):
+            if not isinstance(metadata.get(field), str):
+                raise ValueError(f"La métadonnée « {field} » doit être du texte.")
+        export_format = metadata.get("export_format")
+        if export_format not in ("mp3", "flac", "m4a", "opus"):
+            raise ValueError(f"Format d'export non pris en charge : {export_format!r}.")
+        for field in ("fade", "normalize"):
+            if type(metadata.get(field)) is not bool:
+                raise ValueError(f"L'option « {field} » doit être booléenne.")
+
+        cover_path = project.get("cover_path")
+        if cover_path is not None:
+            if not isinstance(cover_path, str) or not cover_path.strip():
+                raise ValueError("Le chemin de la pochette est invalide.")
+            cover_path = os.path.expanduser(cover_path)
+            if not os.path.isabs(cover_path):
+                cover_path = os.path.abspath(os.path.join(os.path.dirname(filepath), cover_path))
+
+        raw_segments = project.get("segments")
+        if not isinstance(raw_segments, list):
+            raise ValueError("La liste des pistes est absente ou invalide.")
+        segments = []
+        for index, segment in enumerate(raw_segments, 1):
+            if not isinstance(segment, dict):
+                raise ValueError(f"La piste {index} est invalide.")
+            start, end, title = segment.get("start"), segment.get("end"), segment.get("title")
+            if (
+                isinstance(start, bool)
+                or not isinstance(start, (int, float))
+                or isinstance(end, bool)
+                or not isinstance(end, (int, float))
+                or not isinstance(title, str)
+            ):
+                raise ValueError(f"Les données de la piste {index} sont invalides.")
+            try:
+                start = float(start)
+                end = float(end)
+            except (OverflowError, ValueError):
+                raise ValueError(f"Les données de la piste {index} sont invalides.") from None
+            if not math.isfinite(start) or not math.isfinite(end) or start < 0 or end <= start:
+                raise ValueError(f"Les données de la piste {index} sont invalides.")
+            segments.append((float(start), float(end), title))
+
+        return {
+            "source_file": source_file,
+            "metadata": metadata,
+            "cover_path": cover_path,
+            "segments": segments,
+        }
+
+    def _load_project_data(self, project):
+        try:
+            ffmpeg_bin, ffprobe_bin = self.ensure_ffmpeg()
+            duration = self.get_duration(ffprobe_bin, project["source_file"])
+            if not math.isfinite(duration) or duration <= 0:
+                raise ValueError("La durée du fichier audio source est invalide.")
+            if any(end > duration + 0.1 for _, end, _ in project["segments"]):
+                raise ValueError("Une piste du projet dépasse la durée du fichier audio source.")
+            waveform_peaks = self.compute_waveform(ffmpeg_bin, project["source_file"], num_bins=12000)
+            if not waveform_peaks:
+                raise RuntimeError("Impossible de générer l'onde sonore depuis le fichier audio source.")
+            GLib.idle_add(self._apply_loaded_project, project, duration, waveform_peaks)
+        except Exception as error:
+            self.set_progress(0.0, "Erreur de chargement du projet", False)
+            self.show_error(f"Impossible de charger le projet :\n{error}")
+        finally:
+            self.set_buttons_sensitive(True)
+
+    def _apply_loaded_project(self, project, duration, waveform_peaks):
+        metadata = project["metadata"]
+        self.stop_audio_preview()
+        self.current_target_file = project["source_file"]
+        self.current_project_path = project["project_path"]
+        self.cached_url = None
+        self.cached_downloaded_file = None
+        self.entry_file.set_text(self.current_target_file)
+        self.source_stack.set_visible_child_name("file")
+        self.entry_artist.set_text(metadata["artist"])
+        self.entry_album.set_text(metadata["album"])
+        self.entry_year.set_text(metadata["year"])
+        self.combo_fmt.set_active(("mp3", "flac", "m4a", "opus").index(metadata["export_format"]))
+        self.chk_fade.set_active(metadata["fade"])
+        self.chk_norm.set_active(metadata["normalize"])
+        cover_path = project["cover_path"]
+        self.current_cover_path = None
+        self.update_cover_preview(cover_path if cover_path and os.path.isfile(cover_path) else None)
+        self.total_duration = duration
+        self.waveform_peaks = waveform_peaks
+        self.detected_segments = list(project["segments"])
+        self.undo_stack.clear()
+        self.last_wave_click_time = None
+        self.selected_track_idx = -1
+        self.wave_zoom_mode = False
+        self.btn_wave_zoom.set_active(False)
+        self._populate_tree(self.detected_segments, duration)
+        self.set_progress(1.0, f"Projet chargé : {len(self.detected_segments)} pistes.", False)
+        self.set_buttons_sensitive(True)
 
     def on_browse_output(self, widget):
         d = Gtk.FileChooserDialog(title="Dossier sortie", parent=self, action=Gtk.FileChooserAction.SELECT_FOLDER)
@@ -1541,6 +1870,8 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_wave_zoom.set_sensitive(s and self.selected_track_idx >= 0 and bool(self.waveform_peaks))
         self.btn_preview_cursor.set_sensitive(s and self.last_wave_click_time is not None)
         self.btn_open_folder.set_sensitive(s and bool(self.last_output_folder))
+        self.btn_save_project.set_sensitive(s)
+        self.btn_open_project.set_sensitive(s)
         if not s:
             for b in (self.btn_rename, self.btn_split, self.btn_merge, self.btn_delete, self.btn_preview_audio, self.btn_preview_end, self.btn_preview_cursor, self.btn_start_minus, self.btn_start_plus, self.btn_end_minus, self.btn_end_plus):
                 b.set_sensitive(False)
@@ -1688,6 +2019,7 @@ class ConcertSplitterWindow(Gtk.Window):
             is_url = (self.source_stack.get_visible_child_name() == "url")
             tf = self.download_from_url(self.get_ytdlp_executable(), ffm, self.entry_url.get_text().strip()) if is_url else self.entry_file.get_text()
             if self.current_target_file != tf:
+                self.current_project_path = None
                 self.auto_fill_metadata(tf)
             self.current_target_file = tf
             tdur = self.get_duration(ffp, tf)
