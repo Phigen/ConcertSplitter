@@ -127,6 +127,11 @@ class ConcertSplitterWindow(Gtk.Window):
         self.preview_ffmpeg_process = None
         self.playback_position = None
         self.playback_timer_id = None
+        self.playback_timer_generation = None
+        self.playback_started_at = None
+        self.playback_start_position = None
+        self.playback_end_position = None
+        self.active_preview_mode = None
         self.active_process = None
         self.cancel_requested = False
         self.preview_temp_file = None
@@ -400,8 +405,62 @@ class ConcertSplitterWindow(Gtk.Window):
         self.wave_eventbox.add(self.wave_image)
         right_box.pack_start(self.wave_eventbox, False, False, 0)
 
+        # Contrôles de lecture et de déplacement temporel sous l'onde.
+        box_tools_row1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        right_box.pack_start(box_tools_row1, False, False, 0)
+
+        self.btn_preview_cursor = Gtk.Button(label="▶ Lecture")
+        self.btn_preview_cursor.set_tooltip_text(
+            "Lire depuis le curseur de l'onde jusqu'à la fin (Espace : lecture/stop)."
+        )
+        self.btn_preview_cursor.set_sensitive(False)
+        self.btn_preview_cursor.connect(
+            "clicked",
+            lambda w: self.on_preview_audio_clicked(w, mode="cursor"),
+        )
+        box_tools_row1.pack_start(self.btn_preview_cursor, False, False, 0)
+
+        self.btn_preview_audio = Gtk.Button(label="▶ Début (8s)")
+        self.btn_preview_audio.set_tooltip_text("Pré-écouter 8 secondes au début de la piste sélectionnée.")
+        self.btn_preview_audio.set_sensitive(False)
+        self.btn_preview_audio.connect("clicked", lambda w: self.on_preview_audio_clicked(w, mode="start"))
+        box_tools_row1.pack_start(self.btn_preview_audio, False, False, 0)
+
+        self.btn_preview_end = Gtk.Button(label="▶ Fin (5s)")
+        self.btn_preview_end.set_sensitive(False)
+        self.btn_preview_end.connect("clicked", lambda w: self.on_preview_audio_clicked(w, mode="end"))
+        box_tools_row1.pack_start(self.btn_preview_end, False, False, 0)
+
+        box_nudge = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        box_tools_row1.pack_start(box_nudge, False, False, 6)
+        box_nudge.pack_start(Gtk.Label(label="Début:"), False, False, 2)
+        self.btn_start_minus = Gtk.Button(label="-1s")
+        self.btn_start_minus.set_sensitive(False)
+        self.btn_start_minus.connect("clicked", lambda w: self.nudge_time("start", -1.0))
+        box_nudge.pack_start(self.btn_start_minus, False, False, 0)
+        self.btn_start_plus = Gtk.Button(label="+1s")
+        self.btn_start_plus.set_sensitive(False)
+        self.btn_start_plus.connect("clicked", lambda w: self.nudge_time("start", 1.0))
+        box_nudge.pack_start(self.btn_start_plus, False, False, 0)
+
+        box_nudge.pack_start(Gtk.Label(label="Fin:"), False, False, 6)
+        self.btn_end_minus = Gtk.Button(label="-1s")
+        self.btn_end_minus.set_sensitive(False)
+        self.btn_end_minus.connect("clicked", lambda w: self.nudge_time("end", -1.0))
+        box_nudge.pack_start(self.btn_end_minus, False, False, 0)
+        self.btn_end_plus = Gtk.Button(label="+1s")
+        self.btn_end_plus.set_sensitive(False)
+        self.btn_end_plus.connect("clicked", lambda w: self.nudge_time("end", 1.0))
+        box_nudge.pack_start(self.btn_end_plus, False, False, 0)
+
+        self.btn_split = Gtk.Button(label="✂ Scinder")
+        self.btn_split.set_tooltip_text("Scinder la piste sélectionnée à un point choisi (S : scinder au curseur de l'onde).")
+        self.btn_split.set_sensitive(False)
+        self.btn_split.connect("clicked", self.on_split_clicked)
+        box_tools_row1.pack_end(self.btn_split, False, False, 0)
+
         shortcuts_hint = Gtk.Label(
-            label="Espace : Écouter/Stop • ←/→ : Curseur (±1s, +Shift ±0,1s) "
+            label="Espace : Lecture/Stop • ←/→ : Curseur (±1s, +Shift ±0,1s) "
             "• S : Scinder • Suppr : Supprimer • Ctrl+Z : Annuler • Ctrl+S : Sauver"
         )
         shortcuts_hint.get_style_context().add_class("shortcuts-hint")
@@ -459,59 +518,7 @@ class ConcertSplitterWindow(Gtk.Window):
 
         scrolled.add(self.treeview)
 
-        # Barre d'outils d'édition audio et structure (2 lignes compactes)
-        box_tools_row1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        right_box.pack_start(box_tools_row1, False, False, 0)
-
-        self.btn_preview_audio = Gtk.Button(label="▶ Début (8s)")
-        self.btn_preview_audio.set_tooltip_text(
-            "Pré-écouter le début de la piste sélectionnée (Espace si aucun curseur n'a été placé)."
-        )
-        self.btn_preview_audio.set_sensitive(False)
-        self.btn_preview_audio.connect("clicked", lambda w: self.on_preview_audio_clicked(w, mode="start"))
-        box_tools_row1.pack_start(self.btn_preview_audio, False, False, 0)
-
-        self.btn_preview_end = Gtk.Button(label="▶ Fin (5s)")
-        self.btn_preview_end.set_sensitive(False)
-        self.btn_preview_end.connect("clicked", lambda w: self.on_preview_audio_clicked(w, mode="end"))
-        box_tools_row1.pack_start(self.btn_preview_end, False, False, 0)
-
-        self.btn_preview_cursor = Gtk.Button(label="▶ Curseur (8s)")
-        self.btn_preview_cursor.set_tooltip_text(
-            "Écouter 8 s à partir du curseur de l'onde sonore (Espace : écouter/stop)."
-        )
-        self.btn_preview_cursor.set_sensitive(False)
-        self.btn_preview_cursor.connect("clicked", lambda w: self.on_preview_audio_clicked(w, mode="cursor"))
-        box_tools_row1.pack_start(self.btn_preview_cursor, False, False, 0)
-
-        box_nudge = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-        box_tools_row1.pack_start(box_nudge, False, False, 6)
-        box_nudge.pack_start(Gtk.Label(label="Début:"), False, False, 2)
-        self.btn_start_minus = Gtk.Button(label="-1s")
-        self.btn_start_minus.set_sensitive(False)
-        self.btn_start_minus.connect("clicked", lambda w: self.nudge_time("start", -1.0))
-        box_nudge.pack_start(self.btn_start_minus, False, False, 0)
-        self.btn_start_plus = Gtk.Button(label="+1s")
-        self.btn_start_plus.set_sensitive(False)
-        self.btn_start_plus.connect("clicked", lambda w: self.nudge_time("start", 1.0))
-        box_nudge.pack_start(self.btn_start_plus, False, False, 0)
-
-        box_nudge.pack_start(Gtk.Label(label="Fin:"), False, False, 6)
-        self.btn_end_minus = Gtk.Button(label="-1s")
-        self.btn_end_minus.set_sensitive(False)
-        self.btn_end_minus.connect("clicked", lambda w: self.nudge_time("end", -1.0))
-        box_nudge.pack_start(self.btn_end_minus, False, False, 0)
-        self.btn_end_plus = Gtk.Button(label="+1s")
-        self.btn_end_plus.set_sensitive(False)
-        self.btn_end_plus.connect("clicked", lambda w: self.nudge_time("end", 1.0))
-        box_nudge.pack_start(self.btn_end_plus, False, False, 0)
-
-        self.btn_split = Gtk.Button(label="✂️ Scinder")
-        self.btn_split.set_tooltip_text("Scinder la piste sélectionnée à un point choisi (S : scinder au curseur de l'onde).")
-        self.btn_split.set_sensitive(False)
-        self.btn_split.connect("clicked", self.on_split_clicked)
-        box_tools_row1.pack_end(self.btn_split, False, False, 0)
-
+        # Barre d'édition de la liste des pistes.
         box_tools_row2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         right_box.pack_start(box_tools_row2, False, False, 0)
 
@@ -537,18 +544,18 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_clean_short.connect("clicked", self.on_clean_short_segments)
         box_tools_row2.pack_start(self.btn_clean_short, False, False, 0)
 
+        self.btn_undo = Gtk.Button(label="↶ Annuler")
+        self.btn_undo.set_tooltip_text("Annuler la dernière modification (Ctrl+Z)")
+        self.btn_undo.set_sensitive(False)
+        self.btn_undo.connect("clicked", self.on_undo_clicked)
+        box_tools_row2.pack_start(self.btn_undo, False, False, 0)
+
         self.btn_delete = Gtk.Button(label="Supprimer")
         self.btn_delete.set_tooltip_text("Supprimer la/les piste(s) sélectionnée(s) (Suppr).")
         self.btn_delete.get_style_context().add_class("destructive-action")
         self.btn_delete.set_sensitive(False)
         self.btn_delete.connect("clicked", self.on_delete_clicked)
-        box_tools_row2.pack_end(self.btn_delete, False, False, 0)
-
-        self.btn_undo = Gtk.Button(label="↩ Annuler")
-        self.btn_undo.set_tooltip_text("Annuler la dernière modification (Ctrl+Z)")
-        self.btn_undo.set_sensitive(False)
-        self.btn_undo.connect("clicked", self.on_undo_clicked)
-        box_tools_row2.pack_end(self.btn_undo, False, False, 0)
+        box_tools_row2.pack_start(self.btn_delete, False, False, 0)
 
         right_box.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 2)
 
@@ -903,7 +910,7 @@ class ConcertSplitterWindow(Gtk.Window):
             self.btn_preview_cursor.set_sensitive(True)
         self.refresh_waveform_image()
 
-        # Clic milieu (molette) : écouter 8s directement à cet endroit de l'onde
+        # Clic milieu (molette) : lancer la lecture à cet endroit de l'onde
         if event.button == 2 and event.type == Gdk.EventType.BUTTON_PRESS:
             self.on_preview_audio_clicked(None, mode="cursor")
             return
@@ -1036,13 +1043,20 @@ class ConcertSplitterWindow(Gtk.Window):
                     self.show_error(f"Impossible de télécharger l'image : {e}")
         dialog.destroy()
 
-    # --- PRÉ-ÉCOUTE AUDIO AVEC CURSEUR ANIMÉ ---
+    # --- LECTURE AUDIO AVEC CURSEUR ANIMÉ ---
     def _stop_playback_timer(self):
         if self.playback_timer_id is not None:
             GLib.source_remove(self.playback_timer_id)
             self.playback_timer_id = None
+        self.playback_timer_generation = None
         self.playback_position = None
         self.refresh_waveform_image()
+
+    def _begin_audio_preview(self, mode):
+        with self.preview_lock:
+            self.preview_generation += 1
+            self.active_preview_mode = mode
+            return self.preview_generation
 
     def _preview_is_running(self):
         with self.preview_lock:
@@ -1051,12 +1065,48 @@ class ConcertSplitterWindow(Gtk.Window):
                 for proc in (self.preview_ffmpeg_process, self.preview_process)
             )
 
-    def stop_audio_preview(self, generation=None):
+    def _finish_audio_preview_stop(self, generation, reset_controls, timer_generation):
+        with self.preview_lock:
+            is_current = generation == self.preview_generation
+            clear_timer = (
+                is_current
+                or (
+                    timer_generation is not None
+                    and timer_generation == self.playback_timer_generation
+                )
+            )
+        if clear_timer:
+            self._stop_playback_timer()
+        if reset_controls and is_current:
+            self.btn_preview_audio.set_label("▶ Début (8s)")
+            self.btn_preview_end.set_label("▶ Fin (5s)")
+            self.btn_preview_cursor.set_label("▶ Lecture")
+        return False
+
+    def stop_audio_preview(self, generation=None, reset_controls=True):
         with self.preview_lock:
             if generation is not None and generation != self.preview_generation:
                 return self.preview_generation
             self.preview_generation += 1
             current_generation = self.preview_generation
+            timer_generation = self.playback_timer_generation
+            if (
+                self.active_preview_mode == "cursor"
+                and self.playback_started_at is not None
+                and self.playback_start_position is not None
+                and self.playback_end_position is not None
+            ):
+                stopped_position = min(
+                    self.playback_end_position,
+                    self.playback_start_position
+                    + max(0.0, time.monotonic() - self.playback_started_at),
+                )
+            else:
+                stopped_position = None
+            self.active_preview_mode = None
+            self.playback_started_at = None
+            self.playback_start_position = None
+            self.playback_end_position = None
             ffmpeg_process = self.preview_ffmpeg_process
             player_process = self.preview_process
             temp_file = self.preview_temp_file
@@ -1064,6 +1114,8 @@ class ConcertSplitterWindow(Gtk.Window):
             self.preview_process = None
             self.preview_temp_file = None
 
+        if stopped_position is not None:
+            self.last_wave_click_time = stopped_position
         self._terminate_process_group(ffmpeg_process)
         self._terminate_process_group(player_process)
         if temp_file and os.path.exists(temp_file):
@@ -1071,109 +1123,239 @@ class ConcertSplitterWindow(Gtk.Window):
                 os.remove(temp_file)
             except OSError:
                 pass
-        GLib.idle_add(self._stop_playback_timer)
-        GLib.idle_add(self.btn_preview_audio.set_label, "▶ Début (8s)")
-        GLib.idle_add(self.btn_preview_end.set_label, "▶ Fin (5s)")
-        if hasattr(self, "btn_preview_cursor"):
-            GLib.idle_add(self.btn_preview_cursor.set_label, "▶ Curseur (8s)")
+        GLib.idle_add(
+            self._finish_audio_preview_stop,
+            current_generation,
+            reset_controls,
+            timer_generation,
+        )
         return current_generation
 
     def on_preview_audio_clicked(self, widget, mode="start"):
-        if self._preview_is_running():
-            self.stop_audio_preview()
-            return
         if not self.current_target_file:
             return
-        generation = self.stop_audio_preview()
+
+        preview_running = self._preview_is_running()
+        if preview_running and (widget is None or self.active_preview_mode == mode):
+            self.stop_audio_preview()
+            return
 
         if mode == "cursor":
-            if self.last_wave_click_time is None:
+            play_start = self.last_wave_click_time if self.last_wave_click_time is not None else 0.0
+            play_end = self.total_duration
+        else:
+            selection = self.treeview.get_selection()
+            _, paths = selection.get_selected_rows()
+            if len(paths) != 1:
+                if preview_running:
+                    self.stop_audio_preview()
                 return
-            play_start = self.last_wave_click_time
-            duration = min(8.0, max(0.5, self.total_duration - play_start))
-            if hasattr(self, "btn_preview_cursor"):
-                self.btn_preview_cursor.set_label("⏹ Stop")
-            threading.Thread(
-                target=self._run_audio_preview,
-                args=(play_start, duration, generation),
-                daemon=True,
-            ).start()
+            idx = int(paths[0].to_string())
+            start, end, _, _ = self.detected_segments[idx]
+            if mode == "start":
+                play_start = start
+                play_end = min(end, start + 8.0)
+            else:
+                play_start = max(start, end - 5.0)
+                play_end = end
+
+        if play_end <= play_start:
+            if preview_running:
+                self.stop_audio_preview()
             return
 
-        selection = self.treeview.get_selection()
-        _, paths = selection.get_selected_rows()
-        if len(paths) != 1:
-            return
-        idx = int(paths[0].to_string())
-        start, end, _, _ = self.detected_segments[idx]
-        if mode == "start":
-            play_start = start
-            duration = min(8.0, end - start)
+        self.stop_audio_preview(reset_controls=False)
+
+        duration = play_end - play_start
+        generation = self._begin_audio_preview(mode)
+        if mode == "cursor":
+            self.btn_preview_cursor.set_label("⏹ Stop")
+        elif mode == "start":
             self.btn_preview_audio.set_label("⏹ Stop")
         else:
-            duration = min(5.0, end - start)
-            play_start = max(start, end - duration)
             self.btn_preview_end.set_label("⏹ Stop")
         threading.Thread(
             target=self._run_audio_preview,
-            args=(play_start, duration, generation),
+            args=(play_start, duration, generation, mode == "cursor"),
             daemon=True,
         ).start()
 
-    def _run_audio_preview(self, start, duration, generation):
+    def _run_audio_preview(self, start, duration, generation, continuous=False):
         try:
             ffmpeg_bin, _ = self.ensure_ffmpeg()
-            fd, tmp_wav = tempfile.mkstemp(prefix="preview_", suffix=".wav", dir=self.temp_dir)
-            os.close(fd)
-            with self.preview_lock:
-                if generation != self.preview_generation:
-                    stale_temp = tmp_wav
-                else:
-                    stale_temp = None
-                    self.preview_temp_file = tmp_wav
-            if stale_temp:
-                os.remove(stale_temp)
-                return
-
-            with self.preview_lock:
-                if generation != self.preview_generation:
-                    return
-                ffmpeg_process = subprocess.Popen(
-                    [ffmpeg_bin, "-y", "-v", "error", "-ss", str(start), "-t", str(duration), "-i", self.current_target_file, "-vn", "-ac", "2", "-ar", "44100", tmp_wav],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    start_new_session=(platform.system() != "Windows"),
+            ffmpeg_process = None
+            if continuous:
+                ffmpeg_path = shutil.which(ffmpeg_bin) or ffmpeg_bin
+                ffplay_name = "ffplay.exe" if platform.system() == "Windows" else "ffplay"
+                ffplay_path = os.path.join(os.path.dirname(os.path.abspath(ffmpeg_path)), ffplay_name)
+                ffplay_available = os.path.isfile(ffplay_path) and (
+                    platform.system() == "Windows" or os.access(ffplay_path, os.X_OK)
                 )
-                self.preview_ffmpeg_process = ffmpeg_process
-            ffmpeg_process.wait()
-            with self.preview_lock:
-                if generation != self.preview_generation:
+                with self.preview_lock:
+                    if generation != self.preview_generation:
+                        return
+                    if ffplay_available:
+                        player_process = subprocess.Popen(
+                            [
+                                ffplay_path,
+                                "-nodisp",
+                                "-autoexit",
+                                "-loglevel",
+                                "error",
+                                "-ss",
+                                str(start),
+                                self.current_target_file,
+                            ],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            start_new_session=(platform.system() != "Windows"),
+                        )
+                    else:
+                        player_options = [
+                            ("paplay", ["-"]),
+                            ("aplay", ["-q", "-"]),
+                        ]
+                        player_cmd = next(
+                            (
+                                [cmd_name, *args]
+                                for cmd_name, args in player_options
+                                if shutil.which(cmd_name)
+                            ),
+                            None,
+                        )
+                        if not player_cmd:
+                            raise RuntimeError(
+                                "Aucun lecteur audio CLI (ffplay, paplay ou aplay) détecté."
+                            )
+                        ffmpeg_process = subprocess.Popen(
+                            [
+                                ffmpeg_bin,
+                                "-v",
+                                "error",
+                                "-ss",
+                                str(start),
+                                "-i",
+                                self.current_target_file,
+                                "-vn",
+                                "-ac",
+                                "2",
+                                "-ar",
+                                "44100",
+                                "-f",
+                                "wav",
+                                "-",
+                            ],
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL,
+                            start_new_session=(platform.system() != "Windows"),
+                        )
+                        self.preview_ffmpeg_process = ffmpeg_process
+                        player_process = subprocess.Popen(
+                            player_cmd,
+                            stdin=ffmpeg_process.stdout,
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            start_new_session=(platform.system() != "Windows"),
+                        )
+                        ffmpeg_process.stdout.close()
+                    self.preview_process = player_process
+                    t0 = time.monotonic()
+                    self.playback_started_at = t0
+                    self.playback_start_position = start
+                    self.playback_end_position = start + duration
+            else:
+                fd, tmp_wav = tempfile.mkstemp(prefix="preview_", suffix=".wav", dir=self.temp_dir)
+                os.close(fd)
+                with self.preview_lock:
+                    if generation != self.preview_generation:
+                        stale_temp = tmp_wav
+                    else:
+                        stale_temp = None
+                        self.preview_temp_file = tmp_wav
+                if stale_temp:
+                    os.remove(stale_temp)
                     return
-                self.preview_ffmpeg_process = None
-            if ffmpeg_process.returncode != 0:
-                raise RuntimeError("Impossible de préparer l'extrait audio.")
-            player_cmd = None
-            for cmd_name, args in [("paplay", [tmp_wav]), ("aplay", ["-q", tmp_wav]), ("ffplay", ["-nodisp", "-autoexit", "-loglevel", "quiet", tmp_wav])]:
-                if shutil.which(cmd_name):
-                    player_cmd = [cmd_name, *args]
-                    break
-            if not player_cmd:
-                self.show_error("Aucun lecteur audio CLI (paplay/aplay) détecté.")
-                return
 
-            t0 = time.monotonic()
+                with self.preview_lock:
+                    if generation != self.preview_generation:
+                        return
+                    ffmpeg_process = subprocess.Popen(
+                        [
+                            ffmpeg_bin,
+                            "-y",
+                            "-v",
+                            "error",
+                            "-ss",
+                            str(start),
+                            "-t",
+                            str(duration),
+                            "-i",
+                            self.current_target_file,
+                            "-vn",
+                            "-ac",
+                            "2",
+                            "-ar",
+                            "44100",
+                            tmp_wav,
+                        ],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=(platform.system() != "Windows"),
+                    )
+                    self.preview_ffmpeg_process = ffmpeg_process
+                ffmpeg_process.wait()
+                with self.preview_lock:
+                    if generation != self.preview_generation:
+                        return
+                    self.preview_ffmpeg_process = None
+                if ffmpeg_process.returncode != 0:
+                    raise RuntimeError("Impossible de préparer l'extrait audio.")
+                player_options = [
+                    ("paplay", [tmp_wav]),
+                    ("aplay", ["-q", tmp_wav]),
+                    ("ffplay", ["-nodisp", "-autoexit", "-loglevel", "quiet", tmp_wav]),
+                ]
+                player_cmd = next(
+                    ([cmd_name, *args] for cmd_name, args in player_options if shutil.which(cmd_name)),
+                    None,
+                )
+                if not player_cmd:
+                    raise RuntimeError("Aucun lecteur audio CLI (paplay/aplay/ffplay) détecté.")
+                with self.preview_lock:
+                    if generation != self.preview_generation:
+                        return
+                    player_process = subprocess.Popen(
+                        player_cmd,
+                        start_new_session=(platform.system() != "Windows"),
+                    )
+                    self.preview_process = player_process
+                    t0 = time.monotonic()
+                    self.playback_started_at = t0
+                    self.playback_start_position = start
+                    self.playback_end_position = start + duration
 
             def tick_cursor():
                 with self.preview_lock:
                     player_process = self.preview_process
                     is_current = generation == self.preview_generation
-                if not is_current or player_process is None or player_process.poll() is not None:
+                    active_mode = self.active_preview_mode
+                if not is_current:
+                    if self.playback_timer_generation == generation:
+                        self.playback_timer_id = None
+                        self.playback_timer_generation = None
+                    return False
+                elapsed_position = min(start + duration, start + time.monotonic() - t0)
+                if player_process is None or player_process.poll() is not None:
+                    if active_mode == "cursor":
+                        self.last_wave_click_time = elapsed_position
                     self.playback_timer_id = None
+                    self.playback_timer_generation = None
                     self.playback_position = None
                     self.refresh_waveform_image()
                     return False
-                elapsed = time.monotonic() - t0
-                self.playback_position = min(start + duration, start + elapsed)
+                self.playback_position = elapsed_position
+                if active_mode == "cursor":
+                    self.last_wave_click_time = elapsed_position
                 self.refresh_waveform_image()
                 return True
 
@@ -1184,18 +1366,21 @@ class ConcertSplitterWindow(Gtk.Window):
                 if self.playback_timer_id is not None:
                     GLib.source_remove(self.playback_timer_id)
                 self.playback_position = start
+                if continuous:
+                    self.last_wave_click_time = start
                 self.playback_timer_id = GLib.timeout_add(40, tick_cursor)
+                self.playback_timer_generation = generation
 
             GLib.idle_add(start_anim)
-            with self.preview_lock:
-                if generation != self.preview_generation:
-                    return
-                player_process = subprocess.Popen(
-                    player_cmd,
-                    start_new_session=(platform.system() != "Windows"),
-                )
-                self.preview_process = player_process
             player_process.wait()
+            if continuous and ffmpeg_process is not None:
+                ffmpeg_process.wait()
+                with self.preview_lock:
+                    is_current = generation == self.preview_generation
+                if is_current and ffmpeg_process.returncode != 0:
+                    raise RuntimeError(
+                        f"FFmpeg a interrompu le flux audio (code {ffmpeg_process.returncode})."
+                    )
         except Exception as e:
             with self.preview_lock:
                 is_current = generation == self.preview_generation
@@ -1661,17 +1846,12 @@ class ConcertSplitterWindow(Gtk.Window):
 
         if event.keyval == Gdk.KEY_space:
             if self._preview_is_running():
-                self.on_preview_audio_clicked(None, mode="cursor")
+                self.stop_audio_preview()
                 return True
             if not self.current_target_file:
                 return False
-            if self.last_wave_click_time is not None:
-                self.on_preview_audio_clicked(None, mode="cursor")
-                return True
-            if 0 <= self.selected_track_idx < len(self.detected_segments):
-                self.on_preview_audio_clicked(None, mode="start")
-                return True
-            return False
+            self.on_preview_audio_clicked(None, mode="cursor")
+            return True
 
         if event.keyval in (Gdk.KEY_Left, Gdk.KEY_Right) and self.total_duration > 0:
             delta = 0.1 if event.state & Gdk.ModifierType.SHIFT_MASK else 1.0
@@ -2172,7 +2352,9 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_paste_list.set_sensitive(s and has)
         self.btn_undo.set_sensitive(s and bool(self.undo_stack))
         self.btn_wave_zoom.set_sensitive(s and self.selected_track_idx >= 0 and bool(self.waveform_peaks))
-        self.btn_preview_cursor.set_sensitive(s and self.last_wave_click_time is not None)
+        self.btn_preview_cursor.set_sensitive(
+            s and bool(self.current_target_file) and self.total_duration > 0
+        )
         self.btn_open_folder.set_sensitive(s and bool(self.last_output_folder))
         self.btn_save_project.set_sensitive(s)
         self.btn_open_project.set_sensitive(s)
