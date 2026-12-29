@@ -1,4 +1,4 @@
-APP_VERSION = "2.4.0"
+APP_VERSION = "2.5.0"
 DIRECT_COPY_FORMAT = "Copie directe (sans perte)"
 EXPORT_FORMATS = ("mp3", "flac", "m4a", "opus", DIRECT_COPY_FORMAT)
 COVER_COMPATIBLE_FORMATS = ("mp3", "m4a", "mp4", "flac")
@@ -10,6 +10,7 @@ import cairo
 import atexit
 import datetime
 import json
+import logging
 import math
 import os
 import platform
@@ -109,7 +110,30 @@ class ConcertSplitterWindow(Gtk.Window):
         atexit.register(self.cleanup_temp)
         self.cached_url = None
         self.cached_downloaded_file = None
+        self.cached_video_info = None
         self._restoring_project_data = False
+        self.default_year = str(datetime.date.today().year)
+        self._autosave_path = os.path.join(
+            os.path.expanduser("~"),
+            ".cache",
+            "concertsplitter",
+            "autosave.csplit.json",
+        )
+        self._autosave_timeout_id = None
+        self._autosave_generation = 0
+        self._autosave_state_lock = threading.Lock()
+        self._autosave_write_lock = threading.Lock()
+        self._autosave_suspended = False
+        self._autosave_dirty = False
+        self._autosave_clear_requested = False
+        self._extraction_succeeded = False
+        self._closing = False
+        self._cover_base64_cache_key = None
+        self._cover_base64_cache = None
+        self._cover_base64_cache_lock = threading.Lock()
+        self._metadata_autofill_generation = 0
+        self._year_manually_modified = False
+        self._setting_year_programmatically = False
         self.current_target_file = None
         self.current_cover_path = None
         self.current_project_path = None
@@ -145,6 +169,217 @@ class ConcertSplitterWindow(Gtk.Window):
         self.stop_audio_preview()
         if self.temp_dir and os.path.exists(self.temp_dir):
             shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def _build_project_data(self):
+        if not self.current_target_file:
+            return None
+        return {
+            "format_version": 1,
+            "source_file": os.path.abspath(self.current_target_file),
+            "source_mode": (
+                "url" if self.source_stack.get_visible_child_name() == "url" else "local"
+            ),
+            "source_url": self.entry_url.get_text().strip(),
+            "output_dir": self.entry_out.get_text(),
+            "metadata": {
+                "artist": self.entry_artist.get_text(),
+                "album": self.entry_album.get_text(),
+                "year": self.entry_year.get_text(),
+                "export_format": self.combo_fmt.get_active_text(),
+                "fade": self.chk_fade.get_active(),
+                "normalize": self.chk_norm.get_active(),
+            },
+            "cover_path": self.current_cover_path,
+            "segments": [
+                {"start": start, "end": end, "title": title, "enabled": enabled}
+                for start, end, title, enabled in self.detected_segments
+            ],
+        }
+
+    def _add_cover_data(self, project):
+        cover_path = project.get("cover_path")
+        if not cover_path or not os.path.isfile(cover_path):
+            return
+        cover_stat = os.stat(cover_path)
+        cache_key = (
+            os.path.abspath(cover_path),
+            cover_stat.st_mtime_ns,
+            cover_stat.st_size,
+        )
+        with self._cover_base64_cache_lock:
+            if cache_key != self._cover_base64_cache_key:
+                with open(cover_path, "rb") as cover_file:
+                    self._cover_base64_cache = base64.b64encode(
+                        cover_file.read()
+                    ).decode("ascii")
+                self._cover_base64_cache_key = cache_key
+            project["cover_base64"] = self._cover_base64_cache
+
+    def _schedule_autosave(self, *_args):
+        if self._autosave_suspended or self._closing or not self.current_target_file:
+            return
+        if not self.detected_segments:
+            return
+        self._autosave_dirty = True
+        self._autosave_clear_requested = False
+        self._extraction_succeeded = False
+        if self._autosave_timeout_id is not None:
+            GLib.source_remove(self._autosave_timeout_id)
+        with self._autosave_state_lock:
+            self._autosave_generation += 1
+            generation = self._autosave_generation
+        self._autosave_timeout_id = GLib.timeout_add(
+            1000, self._start_autosave, generation
+        )
+
+    def _start_autosave(self, generation):
+        self._autosave_timeout_id = None
+        with self._autosave_state_lock:
+            if generation != self._autosave_generation:
+                return False
+        if (
+            self._autosave_suspended
+            or self._closing
+            or not self.current_target_file
+            or not self.detected_segments
+        ):
+            return False
+        project = self._build_project_data()
+        if project is not None:
+            threading.Thread(
+                target=self._write_autosave_snapshot,
+                args=(project, generation),
+                daemon=True,
+            ).start()
+        return False
+
+    def _write_autosave_snapshot(self, project, generation):
+        temp_path = None
+        with self._autosave_write_lock:
+            with self._autosave_state_lock:
+                if generation != self._autosave_generation:
+                    return
+            try:
+                self._add_cover_data(project)
+                project_dir = os.path.dirname(self._autosave_path)
+                os.makedirs(project_dir, exist_ok=True)
+                fd, temp_path = tempfile.mkstemp(
+                    prefix=".autosave-", suffix=".tmp", dir=project_dir
+                )
+                with os.fdopen(fd, "w", encoding="utf-8") as project_file:
+                    json.dump(project, project_file, ensure_ascii=False, indent=2)
+                    project_file.write("\n")
+                os.replace(temp_path, self._autosave_path)
+            except (OSError, TypeError, ValueError):
+                if temp_path and os.path.exists(temp_path):
+                    try:
+                        os.remove(temp_path)
+                    except OSError:
+                        logging.exception("Could not remove incomplete autosave file")
+                logging.exception("Could not write automatic project backup")
+
+    def _cancel_autosave_timeout(self):
+        if self._autosave_timeout_id is not None:
+            GLib.source_remove(self._autosave_timeout_id)
+            self._autosave_timeout_id = None
+        return False
+
+    def _remove_autosave_file(self, generation):
+        with self._autosave_write_lock:
+            with self._autosave_state_lock:
+                if generation != self._autosave_generation:
+                    return
+            try:
+                os.remove(self._autosave_path)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                logging.exception("Could not remove automatic project backup")
+
+    def _clear_autosave_file(self, wait=False):
+        self._autosave_dirty = False
+        self._autosave_clear_requested = True
+        with self._autosave_state_lock:
+            self._autosave_generation += 1
+            generation = self._autosave_generation
+        if wait:
+            self._cancel_autosave_timeout()
+            self._remove_autosave_file(generation)
+        else:
+            GLib.idle_add(self._cancel_autosave_timeout)
+            threading.Thread(
+                target=self._remove_autosave_file,
+                args=(generation,),
+                daemon=True,
+            ).start()
+
+    def _restore_autosave_if_available(self):
+        if os.path.isfile(self._autosave_path):
+            threading.Thread(
+                target=self._validate_autosave_for_restore,
+                daemon=True,
+            ).start()
+        return False
+
+    def _validate_autosave_for_restore(self):
+        try:
+            with open(self._autosave_path, "r", encoding="utf-8") as autosave_file:
+                project = self._validate_project(
+                    json.load(autosave_file), self._autosave_path
+                )
+            if not os.path.isfile(project["source_file"]) and not project["source_url"]:
+                raise ValueError("The autosave source file is no longer available.")
+            if not project["segments"]:
+                raise ValueError("The automatic project backup contains no tracks.")
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+            logging.exception("Discarding invalid automatic project backup")
+            self._clear_autosave_file()
+            return
+        GLib.idle_add(self._show_autosave_restore_dialog)
+
+    def _show_autosave_restore_dialog(self):
+        if self._closing or not os.path.isfile(self._autosave_path):
+            return False
+        dialog = Gtk.MessageDialog(
+            transient_for=self,
+            flags=0,
+            message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.YES_NO,
+            text="Une session interrompue a été retrouvée.",
+        )
+        dialog.format_secondary_text(
+            "Souhaitez-vous restaurer la dernière sauvegarde automatique ?"
+        )
+        dialog.set_modal(False)
+        dialog.set_default_response(Gtk.ResponseType.YES)
+        dialog.connect("response", self._on_autosave_restore_response)
+        self._autosave_restore_dialog = dialog
+        dialog.show_all()
+        return False
+
+    def _on_autosave_restore_response(self, dialog, response):
+        dialog.destroy()
+        self._autosave_restore_dialog = None
+        if response == Gtk.ResponseType.YES:
+            self.open_project_from_path(
+                self._autosave_path,
+                allow_source_redownload=True,
+            )
+        else:
+            self._clear_autosave_file()
+
+    def on_window_destroy(self, *_args):
+        self._closing = True
+        self._cancel_autosave_timeout()
+        if self._extraction_succeeded or self._autosave_clear_requested:
+            self._clear_autosave_file(wait=True)
+        elif self._autosave_dirty:
+            project = self._build_project_data()
+            if project is not None:
+                with self._autosave_state_lock:
+                    generation = self._autosave_generation
+                self._write_autosave_snapshot(project, generation)
+        Gtk.main_quit()
 
     def _make_section_label(self, text):
         lbl = Gtk.Label(label=text.upper(), xalign=0)
@@ -245,6 +480,7 @@ class ConcertSplitterWindow(Gtk.Window):
         self.entry_out = Gtk.Entry()
         self.entry_out.set_text(os.path.join(os.path.expanduser("~"), "Musique", "Concerts"))
         self.entry_out.set_tooltip_text("Dossier de destination")
+        self.entry_out.connect("changed", self._schedule_autosave)
         box_out.pack_start(self.entry_out, True, True, 0)
         btn_browse_out = Gtk.Button(label="📁")
         btn_browse_out.set_tooltip_text("Changer le dossier de sortie")
@@ -316,16 +552,19 @@ class ConcertSplitterWindow(Gtk.Window):
 
         self.entry_artist = Gtk.Entry()
         self.entry_artist.set_placeholder_text("Artiste")
+        self.entry_artist.connect("changed", self._schedule_autosave)
         vbox_meta.pack_start(self.entry_artist, False, False, 0)
 
         self.entry_album = Gtk.Entry()
         self.entry_album.set_placeholder_text("Titre de l'album")
+        self.entry_album.connect("changed", self._schedule_autosave)
         vbox_meta.pack_start(self.entry_album, False, False, 0)
 
         self.entry_year = Gtk.Entry()
         self.entry_year.set_placeholder_text("Année")
         self.entry_year.set_max_length(4)
-        self.entry_year.set_text(str(datetime.date.today().year))
+        self.entry_year.set_text(self.default_year)
+        self.entry_year.connect("changed", self._on_year_entry_changed)
         vbox_meta.pack_start(self.entry_year, False, False, 0)
 
         # Boutons de pochette sur toute la largeur de la sidebar
@@ -380,10 +619,10 @@ class ConcertSplitterWindow(Gtk.Window):
         self.lbl_summary.set_opacity(0.8)
         hbox_right_top.pack_end(self.lbl_summary, True, True, 0)
 
-        # Onde sonore interactive (Image Cairo dans EventBox)
+        # Onde sonore interactive (DrawingArea dans EventBox)
         self.last_wave_width = 0
         self.wave_eventbox = Gtk.EventBox()
-        self.wave_eventbox.set_size_request(100, 76)
+        self.wave_eventbox.set_size_request(-1, 76)
         self.wave_eventbox.set_hexpand(True)
         self.wave_eventbox.add_events(
             Gdk.EventMask.BUTTON_PRESS_MASK
@@ -401,8 +640,12 @@ class ConcertSplitterWindow(Gtk.Window):
             "←/→ : déplacer le curseur (±1 s, Shift ±0,1 s) • S : scinder au curseur"
         )
 
-        self.wave_image = Gtk.Image()
-        self.wave_eventbox.add(self.wave_image)
+        self.wave_pixbuf = None
+        self.wave_area = Gtk.DrawingArea()
+        self.wave_area.set_size_request(200, 76)
+        self.wave_area.set_hexpand(True)
+        self.wave_area.connect("draw", self.on_wave_draw)
+        self.wave_eventbox.add(self.wave_area)
         right_box.pack_start(self.wave_eventbox, False, False, 0)
 
         # Contrôles de lecture et de déplacement temporel sous l'onde.
@@ -462,10 +705,13 @@ class ConcertSplitterWindow(Gtk.Window):
         shortcuts_hint = Gtk.Label(
             label="Espace : Lecture/Stop • ←/→ : Curseur (±1s, +Shift ±0,1s) "
             "• S : Scinder • Suppr : Supprimer • Ctrl+Z : Annuler • Ctrl+S : Sauver"
+            " • T : Transition"
         )
         shortcuts_hint.get_style_context().add_class("shortcuts-hint")
         shortcuts_hint.set_xalign(0)
         shortcuts_hint.set_line_wrap(False)
+        shortcuts_hint.set_ellipsize(Pango.EllipsizeMode.END)
+        shortcuts_hint.set_hexpand(True)
         shortcuts_hint.set_opacity(0.65)
         shortcuts_hint.set_margin_start(4)
         shortcuts_hint.set_margin_top(2)
@@ -479,6 +725,7 @@ class ConcertSplitterWindow(Gtk.Window):
         right_box.pack_start(scrolled, True, True, 0)
 
         self.liststore = Gtk.ListStore(bool, str, str, str, str, str)
+        self.liststore.connect("row-changed", self._schedule_autosave)
         self.treeview = Gtk.TreeView(model=self.liststore)
         self.treeview.connect("key-press-event", self.on_tree_key_press)
 
@@ -566,11 +813,13 @@ class ConcertSplitterWindow(Gtk.Window):
         self.chk_fade = Gtk.CheckButton(label="Fondu doux (0,5 s début/fin)")
         self.chk_fade.set_tooltip_text("Désactivé en copie directe, qui ne ré-encode pas l'audio.")
         self.chk_fade.set_active(True)
+        self.chk_fade.connect("toggled", self._schedule_autosave)
         box_audio_fx.pack_start(self.chk_fade, False, False, 0)
 
         self.chk_norm = Gtk.CheckButton(label="Normaliser le volume (EBU R128)")
         self.chk_norm.set_tooltip_text("Désactivé en copie directe, qui ne ré-encode pas l'audio.")
         self.chk_norm.set_active(False)
+        self.chk_norm.connect("toggled", self._schedule_autosave)
         box_audio_fx.pack_start(self.chk_norm, False, False, 0)
 
         self.lbl_status = Gtk.Label(label="Prêt", xalign=0)
@@ -589,6 +838,7 @@ class ConcertSplitterWindow(Gtk.Window):
             self.combo_fmt.append_text(fmt)
         self.combo_fmt.set_active(0)
         self.combo_fmt.connect("changed", self.on_export_format_changed)
+        self.combo_fmt.connect("changed", self._schedule_autosave)
         self.on_export_format_changed(self.combo_fmt)
         box_export.pack_start(self.combo_fmt, False, False, 0)
 
@@ -667,9 +917,9 @@ class ConcertSplitterWindow(Gtk.Window):
             GLib.idle_add(self.refresh_waveform_image)
 
     def refresh_waveform_image(self):
-        if not hasattr(self, "wave_eventbox"):
+        if not hasattr(self, "wave_area"):
             return
-        alloc_w = self.wave_eventbox.get_allocated_width()
+        alloc_w = self.wave_area.get_allocated_width()
         w = alloc_w if alloc_w > 50 else 600
         h = 76
         cy = h / 2.0
@@ -789,8 +1039,14 @@ class ConcertSplitterWindow(Gtk.Window):
                 ctx.close_path()
                 ctx.fill()
 
-        pb = Gdk.pixbuf_get_from_surface(surface, 0, 0, w, h)
-        self.wave_image.set_from_pixbuf(pb)
+        self.wave_pixbuf = Gdk.pixbuf_get_from_surface(surface, 0, 0, w, h)
+        self.wave_area.queue_draw()
+
+    def on_wave_draw(self, widget, cr):
+        if self.wave_pixbuf is not None:
+            Gdk.cairo_set_source_pixbuf(cr, self.wave_pixbuf, 0, 0)
+            cr.paint()
+        return False
 
     def _detect_edge_near_x(self, x_pos, width):
         if not (0 <= self.selected_track_idx < len(self.detected_segments)) or self.total_duration <= 0:
@@ -1016,8 +1272,14 @@ class ConcertSplitterWindow(Gtk.Window):
                         btn_search.set_sensitive(True)
                     GLib.idle_add(update_ui)
                 except Exception as err:
-                    GLib.idle_add(lbl_info.set_text, f"Erreur de recherche : {err}")
-                    GLib.idle_add(btn_search.set_sensitive, True)
+                    error_message = f"Erreur de recherche : {err}"
+
+                    def show_search_error():
+                        lbl_info.set_text(error_message)
+                        btn_search.set_sensitive(True)
+                        return False
+
+                    GLib.idle_add(show_search_error)
 
             threading.Thread(target=worker, daemon=True).start()
 
@@ -1180,89 +1442,194 @@ class ConcertSplitterWindow(Gtk.Window):
             daemon=True,
         ).start()
 
+    def _start_streaming_preview_segment(
+        self, start, duration, generation, ffmpeg_bin, track_position=False
+    ):
+        ffmpeg_path = shutil.which(ffmpeg_bin) or ffmpeg_bin
+        ffplay_name = "ffplay.exe" if platform.system() == "Windows" else "ffplay"
+        ffplay_path = os.path.join(os.path.dirname(os.path.abspath(ffmpeg_path)), ffplay_name)
+        ffplay_available = os.path.isfile(ffplay_path) and (
+            platform.system() == "Windows" or os.access(ffplay_path, os.X_OK)
+        )
+
+        with self.preview_lock:
+            if generation != self.preview_generation:
+                return None, None, None
+
+            ffmpeg_process = None
+            if ffplay_available:
+                player_process = subprocess.Popen(
+                    [
+                        ffplay_path,
+                        "-nodisp",
+                        "-autoexit",
+                        "-loglevel",
+                        "error",
+                        "-ss",
+                        str(start),
+                        "-t",
+                        str(duration),
+                        self.current_target_file,
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=(platform.system() != "Windows"),
+                )
+            else:
+                player_options = [
+                    ("paplay", ["-"]),
+                    ("aplay", ["-q", "-"]),
+                ]
+                player_cmd = next(
+                    (
+                        [cmd_name, *args]
+                        for cmd_name, args in player_options
+                        if shutil.which(cmd_name)
+                    ),
+                    None,
+                )
+                if not player_cmd:
+                    raise RuntimeError(
+                        "Aucun lecteur audio CLI (ffplay, paplay ou aplay) détecté."
+                    )
+
+                ffmpeg_process = subprocess.Popen(
+                    [
+                        ffmpeg_bin,
+                        "-v",
+                        "error",
+                        "-ss",
+                        str(start),
+                        "-i",
+                        self.current_target_file,
+                        "-t",
+                        str(duration),
+                        "-vn",
+                        "-ac",
+                        "2",
+                        "-ar",
+                        "44100",
+                        "-f",
+                        "wav",
+                        "-",
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=(platform.system() != "Windows"),
+                )
+                self.preview_ffmpeg_process = ffmpeg_process
+                try:
+                    player_process = subprocess.Popen(
+                        player_cmd,
+                        stdin=ffmpeg_process.stdout,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=(platform.system() != "Windows"),
+                    )
+                except Exception:
+                    self.preview_ffmpeg_process = None
+                    self._terminate_process_group(ffmpeg_process)
+                    raise
+                ffmpeg_process.stdout.close()
+
+            self.preview_ffmpeg_process = ffmpeg_process
+            self.preview_process = player_process
+            started_at = time.monotonic()
+            if track_position:
+                self.playback_started_at = started_at
+                self.playback_start_position = start
+                self.playback_end_position = start + duration
+            return player_process, ffmpeg_process, started_at
+
+    def on_transition_preview_clicked(self):
+        if not self.current_target_file:
+            return
+
+        _, paths = self.treeview.get_selection().get_selected_rows()
+        if len(paths) != 1:
+            return
+        selected_idx = int(paths[0].to_string())
+        if not 0 <= selected_idx < len(self.detected_segments):
+            return
+
+        segment = self.detected_segments[selected_idx]
+        start, end = segment[0], segment[1]
+        segment_duration = max(0.0, end - start)
+        if selected_idx + 1 < len(self.detected_segments):
+            next_segment = self.detected_segments[selected_idx + 1]
+            next_start, next_end = next_segment[0], next_segment[1]
+            next_duration = max(0.0, next_end - next_start)
+            preview_segments = [
+                (max(start, end - 4.0), min(4.0, segment_duration)),
+                (next_start, min(4.0, next_duration)),
+            ]
+        else:
+            preview_segments = [
+                (max(start, end - 5.0), min(5.0, segment_duration)),
+            ]
+        preview_segments = [
+            (segment_start, duration)
+            for segment_start, duration in preview_segments
+            if duration > 0
+        ]
+        if not preview_segments:
+            return
+
+        self.stop_audio_preview(reset_controls=False)
+        generation = self._begin_audio_preview("transition")
+        threading.Thread(
+            target=self._run_transition_audio_preview,
+            args=(preview_segments, generation),
+            daemon=True,
+        ).start()
+
+    def _run_transition_audio_preview(self, segments, generation):
+        try:
+            ffmpeg_bin, _ = self.ensure_ffmpeg()
+            for start, duration in segments:
+                with self.preview_lock:
+                    if generation != self.preview_generation:
+                        return
+                player_process, ffmpeg_process, _ = self._start_streaming_preview_segment(
+                    start, duration, generation, ffmpeg_bin
+                )
+                if player_process is None:
+                    return
+
+                player_process.wait()
+                if ffmpeg_process is not None:
+                    ffmpeg_process.wait()
+
+                with self.preview_lock:
+                    is_current = generation == self.preview_generation
+                if not is_current:
+                    return
+                if player_process.returncode != 0:
+                    raise RuntimeError(
+                        f"Le lecteur audio s'est arrêté (code {player_process.returncode})."
+                    )
+                if ffmpeg_process is not None and ffmpeg_process.returncode != 0:
+                    raise RuntimeError(
+                        f"FFmpeg a interrompu le flux audio (code {ffmpeg_process.returncode})."
+                    )
+        except Exception as e:
+            with self.preview_lock:
+                is_current = generation == self.preview_generation
+            if is_current:
+                self.show_error(f"Erreur de pré-écoute : {e}")
+        finally:
+            self.stop_audio_preview(generation)
+
     def _run_audio_preview(self, start, duration, generation, continuous=False):
         try:
             ffmpeg_bin, _ = self.ensure_ffmpeg()
             ffmpeg_process = None
             if continuous:
-                ffmpeg_path = shutil.which(ffmpeg_bin) or ffmpeg_bin
-                ffplay_name = "ffplay.exe" if platform.system() == "Windows" else "ffplay"
-                ffplay_path = os.path.join(os.path.dirname(os.path.abspath(ffmpeg_path)), ffplay_name)
-                ffplay_available = os.path.isfile(ffplay_path) and (
-                    platform.system() == "Windows" or os.access(ffplay_path, os.X_OK)
+                player_process, ffmpeg_process, t0 = self._start_streaming_preview_segment(
+                    start, duration, generation, ffmpeg_bin, track_position=True
                 )
-                with self.preview_lock:
-                    if generation != self.preview_generation:
-                        return
-                    if ffplay_available:
-                        player_process = subprocess.Popen(
-                            [
-                                ffplay_path,
-                                "-nodisp",
-                                "-autoexit",
-                                "-loglevel",
-                                "error",
-                                "-ss",
-                                str(start),
-                                self.current_target_file,
-                            ],
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                            start_new_session=(platform.system() != "Windows"),
-                        )
-                    else:
-                        player_options = [
-                            ("paplay", ["-"]),
-                            ("aplay", ["-q", "-"]),
-                        ]
-                        player_cmd = next(
-                            (
-                                [cmd_name, *args]
-                                for cmd_name, args in player_options
-                                if shutil.which(cmd_name)
-                            ),
-                            None,
-                        )
-                        if not player_cmd:
-                            raise RuntimeError(
-                                "Aucun lecteur audio CLI (ffplay, paplay ou aplay) détecté."
-                            )
-                        ffmpeg_process = subprocess.Popen(
-                            [
-                                ffmpeg_bin,
-                                "-v",
-                                "error",
-                                "-ss",
-                                str(start),
-                                "-i",
-                                self.current_target_file,
-                                "-vn",
-                                "-ac",
-                                "2",
-                                "-ar",
-                                "44100",
-                                "-f",
-                                "wav",
-                                "-",
-                            ],
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL,
-                            start_new_session=(platform.system() != "Windows"),
-                        )
-                        self.preview_ffmpeg_process = ffmpeg_process
-                        player_process = subprocess.Popen(
-                            player_cmd,
-                            stdin=ffmpeg_process.stdout,
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                            start_new_session=(platform.system() != "Windows"),
-                        )
-                        ffmpeg_process.stdout.close()
-                    self.preview_process = player_process
-                    t0 = time.monotonic()
-                    self.playback_started_at = t0
-                    self.playback_start_position = start
-                    self.playback_end_position = start + duration
+                if player_process is None:
+                    return
             else:
                 fd, tmp_wav = tempfile.mkstemp(prefix="preview_", suffix=".wav", dir=self.temp_dir)
                 os.close(fd)
@@ -1726,12 +2093,14 @@ class ConcertSplitterWindow(Gtk.Window):
                 self.img_cover.set_from_pixbuf(sq.scale_simple(92, 92, GdkPixbuf.InterpType.BILINEAR))
                 self.current_cover_path = image_path
                 self.btn_clear_cover.set_sensitive(True)
+                self._schedule_autosave()
                 return
             except Exception:
                 pass
         self.current_cover_path = None
         self.set_default_cover_icon()
         self.btn_clear_cover.set_sensitive(False)
+        self._schedule_autosave()
 
     def on_choose_cover_clicked(self, widget):
         dialog = Gtk.FileChooserDialog(title="Choisir une pochette", parent=self, action=Gtk.FileChooserAction.OPEN)
@@ -1772,7 +2141,7 @@ class ConcertSplitterWindow(Gtk.Window):
             self.btn_wave_zoom.set_sensitive(c == 1 and bool(self.waveform_peaks))
             if c != 1 and self.btn_wave_zoom.get_active():
                 self.btn_wave_zoom.set_active(False)
-        if hasattr(self, "wave_image"):
+        if hasattr(self, "wave_area"):
             self.refresh_waveform_image()
 
     def save_undo_state(self):
@@ -1843,6 +2212,12 @@ class ConcertSplitterWindow(Gtk.Window):
         if (event.state & Gdk.ModifierType.CONTROL_MASK) and event.keyval in (Gdk.KEY_s, Gdk.KEY_S):
             self.on_save_project_clicked(None)
             return True
+
+        if event.keyval in (Gdk.KEY_t, Gdk.KEY_T):
+            _, paths = self.treeview.get_selection().get_selected_rows()
+            if len(paths) == 1:
+                self.on_transition_preview_clicked()
+                return True
 
         if event.keyval == Gdk.KEY_space:
             if self._preview_is_running():
@@ -1944,13 +2319,102 @@ class ConcertSplitterWindow(Gtk.Window):
             out.append((s, e, t, enabled))
         return out
 
-    def auto_fill_metadata(self, filename):
-        base = os.path.splitext(os.path.basename(filename))[0]
-        clean = re.sub(r"\s*[\(\[]?(?:ARTE Concert|Full Concert|Live|HD|4K|Official).*?[\)\]]", "", base, flags=re.IGNORECASE).strip()
-        ym = re.search(r"\b(19[5-9]\d|20[0-3]\d)\b", clean)
-        year = ym.group(1) if ym else str(datetime.date.today().year)
-        artist, album = (clean.split(" - ", 1)[0].strip(), clean.split(" - ", 1)[1].strip()) if " - " in clean else ("", clean)
-        GLib.idle_add(lambda: (self.entry_artist.set_text(artist), self.entry_album.set_text(album), self.entry_year.set_text(year)))
+    def auto_fill_metadata(self, filename, video_info=None):
+        self._metadata_autofill_generation += 1
+        generation = self._metadata_autofill_generation
+        info = video_info if isinstance(video_info, dict) else {}
+        raw_title = info.get("title")
+        if not isinstance(raw_title, str) or not raw_title.strip():
+            raw_title = os.path.splitext(os.path.basename(filename))[0]
+        clean = raw_title.strip()
+        noise_tokens = (
+            r"(?:full\s+concert|arte\s+concert|concert\s+arte|"
+            r"hd(?:\s*\d{3,4}p)?|4k(?:\s+uhd)?|uhd|"
+            r"official(?:\s+(?:video|audio|music\s+video))?|live)"
+        )
+        clean = re.sub(
+            re.compile(
+                rf"\s*(?:\(\s*{noise_tokens}\s*\)|\[\s*{noise_tokens}\s*\])",
+                re.IGNORECASE,
+            ),
+            " ",
+            clean,
+        )
+        clean = re.sub(r"\s+", " ", clean).strip()
+
+        year_pattern = r"(?:199\d|20[0-2]\d)"
+        year_match = re.search(
+            rf"\(\s*(?P<parenthesized>{year_pattern})\s*\)"
+            rf"|\[\s*(?P<bracketed>{year_pattern})\s*\]"
+            rf"|(?<!\w)(?P<trailing>{year_pattern})\s*$",
+            clean,
+        )
+        title_year = None
+        if year_match:
+            title_year = (
+                year_match.group("parenthesized")
+                or year_match.group("bracketed")
+                or year_match.group("trailing")
+            )
+            clean = f"{clean[:year_match.start()]} {clean[year_match.end():]}"
+            clean = re.sub(r"\s+", " ", clean).strip(" \t-–—|:()[]")
+
+        video_year = None
+        for year_value in (info.get("release_year"), info.get("upload_date")):
+            if year_value is None:
+                continue
+            year_match = re.match(r"^(\d{4})", str(year_value).strip())
+            if year_match and year_match.group(1) != "0000":
+                video_year = year_match.group(1)
+                break
+
+        artist = None
+        album = clean
+        title_parts = re.split(r"\s+(?:-|–)\s+", clean, maxsplit=1)
+        if len(title_parts) == 2:
+            artist, album = title_parts[0].strip(), title_parts[1].strip()
+        else:
+            for artist_field in ("artist", "creator", "series", "alt_title"):
+                video_artist = info.get(artist_field)
+                if isinstance(video_artist, str) and video_artist.strip():
+                    artist = video_artist.strip()
+                    break
+            video_album = info.get("album")
+            if isinstance(video_album, str) and video_album.strip():
+                album = video_album.strip()
+
+        GLib.idle_add(
+            self._apply_auto_filled_metadata,
+            artist,
+            album,
+            video_year or title_year,
+            generation,
+        )
+
+    def _apply_auto_filled_metadata(self, artist, album, year, generation):
+        if generation != self._metadata_autofill_generation:
+            return False
+        if artist and not self.entry_artist.get_text().strip():
+            self.entry_artist.set_text(artist)
+        if album and not self.entry_album.get_text().strip():
+            self.entry_album.set_text(album)
+        current_year = self.entry_year.get_text().strip()
+        if (
+            year
+            and not self._year_manually_modified
+            and (not current_year or current_year == self.default_year)
+        ):
+            self._setting_year_programmatically = True
+            try:
+                self.entry_year.set_text(year)
+            finally:
+                self._setting_year_programmatically = False
+        return False
+
+    def _on_year_entry_changed(self, widget):
+        if not self._setting_year_programmatically:
+            self._year_manually_modified = True
+        self._schedule_autosave(widget)
 
     def on_browse_input(self, widget):
         d = Gtk.FileChooserDialog(title="Fichier source", parent=self, action=Gtk.FileChooserAction.OPEN)
@@ -1996,34 +2460,11 @@ class ConcertSplitterWindow(Gtk.Window):
 
         if not filepath.lower().endswith(".csplit.json"):
             filepath += ".csplit.json"
-        project = {
-            "format_version": 1,
-            "source_file": os.path.abspath(source_file),
-            "source_mode": (
-                "url" if self.source_stack.get_visible_child_name() == "url" else "local"
-            ),
-            "source_url": self.entry_url.get_text().strip(),
-            "output_dir": self.entry_out.get_text(),
-            "metadata": {
-                "artist": self.entry_artist.get_text(),
-                "album": self.entry_album.get_text(),
-                "year": self.entry_year.get_text(),
-                "export_format": self.combo_fmt.get_active_text(),
-                "fade": self.chk_fade.get_active(),
-                "normalize": self.chk_norm.get_active(),
-            },
-            "cover_path": self.current_cover_path,
-            "segments": [
-                {"start": start, "end": end, "title": title, "enabled": enabled}
-                for start, end, title, enabled in self.detected_segments
-            ],
-        }
+        project = self._build_project_data()
 
         temp_path = None
         try:
-            if self.current_cover_path and os.path.isfile(self.current_cover_path):
-                with open(self.current_cover_path, "rb") as cover_file:
-                    project["cover_base64"] = base64.b64encode(cover_file.read()).decode("ascii")
+            self._add_cover_data(project)
             project_dir = os.path.dirname(os.path.abspath(filepath))
             fd, temp_path = tempfile.mkstemp(prefix=".csplit-", suffix=".tmp", dir=project_dir)
             with os.fdopen(fd, "w", encoding="utf-8") as project_file:
@@ -2040,6 +2481,7 @@ class ConcertSplitterWindow(Gtk.Window):
             return False
 
         self.current_project_path = os.path.abspath(filepath)
+        self._clear_autosave_file()
         self.set_progress(1.0, f"Projet enregistré : {os.path.basename(filepath)}", False)
         return True
 
@@ -2058,7 +2500,7 @@ class ConcertSplitterWindow(Gtk.Window):
             self.open_project_from_path(chooser.get_filename())
         chooser.destroy()
 
-    def open_project_from_path(self, filepath):
+    def open_project_from_path(self, filepath, allow_source_redownload=False):
         try:
             with open(filepath, "r", encoding="utf-8") as project_file:
                 raw_project = json.load(project_file)
@@ -2069,22 +2511,23 @@ class ConcertSplitterWindow(Gtk.Window):
 
         if not os.path.isfile(project["source_file"]):
             if project["source_url"]:
-                dialog = Gtk.MessageDialog(
-                    transient_for=self,
-                    flags=0,
-                    message_type=Gtk.MessageType.QUESTION,
-                    buttons=Gtk.ButtonsType.YES_NO,
-                    text="La source du projet est introuvable.",
-                )
-                dialog.format_secondary_text(
-                    f"{project['source_file']}\n\n"
-                    "Souhaitez-vous la retélécharger depuis cette URL ?\n"
-                    f"{project['source_url']}"
-                )
-                response = dialog.run()
-                dialog.destroy()
-                if response != Gtk.ResponseType.YES:
-                    return False
+                if not allow_source_redownload:
+                    dialog = Gtk.MessageDialog(
+                        transient_for=self,
+                        flags=0,
+                        message_type=Gtk.MessageType.QUESTION,
+                        buttons=Gtk.ButtonsType.YES_NO,
+                        text="La source du projet est introuvable.",
+                    )
+                    dialog.format_secondary_text(
+                        f"{project['source_file']}\n\n"
+                        "Souhaitez-vous la retélécharger depuis cette URL ?\n"
+                        f"{project['source_url']}"
+                    )
+                    response = dialog.run()
+                    dialog.destroy()
+                    if response != Gtk.ResponseType.YES:
+                        return False
             else:
                 self.show_error(
                     "Le fichier audio source du projet est introuvable :\n"
@@ -2252,16 +2695,24 @@ class ConcertSplitterWindow(Gtk.Window):
             self.set_buttons_sensitive(True)
 
     def _apply_loaded_project(self, project, duration, waveform_peaks):
+        self._metadata_autofill_generation += 1
+        self._autosave_suspended = True
         metadata = project["metadata"]
         self.stop_audio_preview()
         self.current_target_file = project["source_file"]
-        self.current_project_path = project["project_path"]
+        loaded_project_path = os.path.abspath(project["project_path"])
+        self.current_project_path = (
+            None
+            if loaded_project_path == os.path.abspath(self._autosave_path)
+            else loaded_project_path
+        )
         if project["source_mode"] == "url":
             self.cached_url = project["source_url"]
             self.cached_downloaded_file = self.current_target_file
         else:
             self.cached_url = None
             self.cached_downloaded_file = None
+        self.cached_video_info = None
         self.entry_file.set_text(self.current_target_file)
         self.entry_url.set_text(project["source_url"])
         self.entry_out.set_text(project["output_dir"])
@@ -2270,7 +2721,12 @@ class ConcertSplitterWindow(Gtk.Window):
         )
         self.entry_artist.set_text(metadata["artist"])
         self.entry_album.set_text(metadata["album"])
-        self.entry_year.set_text(metadata["year"])
+        self._year_manually_modified = bool(metadata["year"].strip())
+        self._setting_year_programmatically = True
+        try:
+            self.entry_year.set_text(metadata["year"])
+        finally:
+            self._setting_year_programmatically = False
         self.combo_fmt.set_active(EXPORT_FORMATS.index(metadata["export_format"]))
         self.chk_fade.set_active(metadata["fade"])
         self.chk_norm.set_active(metadata["normalize"])
@@ -2278,7 +2734,9 @@ class ConcertSplitterWindow(Gtk.Window):
         if not (cover_path and os.path.isfile(cover_path)):
             cover_path = project["cover_path"]
         self.current_cover_path = None
-        self.update_cover_preview(cover_path if cover_path and os.path.isfile(cover_path) else None)
+        self._apply_cover_preview(
+            cover_path if cover_path and os.path.isfile(cover_path) else None
+        )
         self.total_duration = duration
         self.waveform_peaks = waveform_peaks
         self.detected_segments = list(project["segments"])
@@ -2290,6 +2748,7 @@ class ConcertSplitterWindow(Gtk.Window):
         self._populate_tree(self.detected_segments, duration)
         self.set_progress(1.0, f"Projet chargé : {len(self.detected_segments)} pistes.", False)
         self.set_buttons_sensitive(True)
+        self._autosave_suspended = False
 
     def on_browse_output(self, widget):
         d = Gtk.FileChooserDialog(title="Dossier sortie", parent=self, action=Gtk.FileChooserAction.SELECT_FOLDER)
@@ -2417,12 +2876,19 @@ class ConcertSplitterWindow(Gtk.Window):
         try:
             self.get_ytdlp_executable(True)
             self.set_progress(1.0, "Moteur de téléchargement mis à jour !", False)
-            GLib.idle_add(self.btn_update_yt.hide)
+            GLib.idle_add(self._set_update_button_visible, False)
         except Exception as e:
             self.set_progress(0.0, "Erreur lors de la mise à jour", False)
             self.show_error(f"Impossible de mettre à jour le moteur :\n{e}")
         finally:
             self.set_buttons_sensitive(True)
+
+    def _set_update_button_visible(self, visible):
+        if visible:
+            self.btn_update_yt.show()
+        else:
+            self.btn_update_yt.hide()
+        return False
 
     def get_duration(self, ffprobe_bin, fp):
         res = subprocess.run([ffprobe_bin, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", fp], capture_output=True, text=True)
@@ -2431,6 +2897,7 @@ class ConcertSplitterWindow(Gtk.Window):
     def download_from_url(self, ytdlp_bin, ffmpeg_bin, url, update_cover=True):
         if self.cached_url == url and self.cached_downloaded_file and os.path.isfile(self.cached_downloaded_file):
             return self.cached_downloaded_file
+        video_info = None
         for f in os.listdir(self.temp_dir):
             os.remove(os.path.join(self.temp_dir, f))
         self.set_progress(0.0, "Connexion à la plateforme...", pulse=True)
@@ -2448,6 +2915,8 @@ class ConcertSplitterWindow(Gtk.Window):
         cmd.extend([
             "--no-playlist",
             "--newline",
+            "--no-simulate",
+            "--print-json",
             "-o",
             os.path.join(self.temp_dir, "%(title)s.%(ext)s"),
             url,
@@ -2464,6 +2933,15 @@ class ConcertSplitterWindow(Gtk.Window):
         for line in p.stdout:
             if self.cancel_requested:
                 break
+            stripped_line = line.strip()
+            if stripped_line.startswith("{") and stripped_line.endswith("}"):
+                try:
+                    parsed_info = json.loads(stripped_line)
+                except json.JSONDecodeError:
+                    logging.warning("Impossible de décoder les métadonnées JSON de yt-dlp.")
+                else:
+                    if isinstance(parsed_info, dict):
+                        video_info = parsed_info
             m = re.search(r"(\d+(?:\.\d+)?)%", line)
             if "[download]" in line and m:
                 self.set_progress(float(m.group(1)) / 100.0, line.replace("[download]", "Téléchargement :").strip(), False)
@@ -2472,7 +2950,7 @@ class ConcertSplitterWindow(Gtk.Window):
         if self.cancel_requested:
             raise InterruptedError("Analyse annulée par l'utilisateur.")
         if p.returncode != 0:
-            GLib.idle_add(self.btn_update_yt.show)
+            GLib.idle_add(self._set_update_button_visible, True)
             raise RuntimeError("Échec du téléchargement.\nVérifiez le lien ou cliquez sur 'Réparer le moteur vidéo' en haut à droite.")
         audio_f, thumb_f = None, None
         for f in os.listdir(self.temp_dir):
@@ -2484,6 +2962,7 @@ class ConcertSplitterWindow(Gtk.Window):
         if thumb_f and update_cover:
             self.update_cover_preview(thumb_f)
         self.cached_url, self.cached_downloaded_file = url, audio_f
+        self.cached_video_info = video_info
         return audio_f
 
     def _populate_tree(self, segs, total_dur):
@@ -2493,8 +2972,12 @@ class ConcertSplitterWindow(Gtk.Window):
                 [enabled, f"{i:02d}", t, self.format_time(s), self.format_time(e), self.format_time(e - s)]
             )
         self.lbl_summary.set_markup(f"<span foreground='#2e7d32'><b>{len(segs)} pistes</b> • Total : {self.format_time(total_dur)}</span>" if segs else "<span foreground='#c62828'>Aucune piste détectée</span>")
-        if hasattr(self, "wave_image"):
+        if hasattr(self, "wave_area"):
             self.refresh_waveform_image()
+        if self.detected_segments:
+            self._schedule_autosave()
+        elif not self._autosave_suspended and self.current_target_file:
+            self._clear_autosave_file()
 
     def on_analyze_clicked(self, widget):
         if self.btn_analyze.get_label().startswith("⏹"):
@@ -2515,22 +2998,44 @@ class ConcertSplitterWindow(Gtk.Window):
         self.wave_zoom_mode = False
         self.dragging_edge = None
         self.hover_edge = None
+        analysis_settings = {
+            "source_mode": self.source_stack.get_visible_child_name(),
+            "source_url": self.entry_url.get_text().strip(),
+            "source_file": self.entry_file.get_text().strip(),
+            "analysis_mode": self.mode_stack.get_visible_child_name(),
+            "silence_threshold": self.spin_thresh.get_value(),
+            "silence_duration": self.spin_dur.get_value(),
+            "minimum_track_duration": self.spin_min_track.get_value(),
+        }
         self.set_buttons_sensitive(False)
-        threading.Thread(target=self.run_analysis, daemon=True).start()
+        threading.Thread(
+            target=self.run_analysis,
+            args=(analysis_settings,),
+            daemon=True,
+        ).start()
 
-    def run_analysis(self):
+    def run_analysis(self, analysis_settings):
         try:
             ffm, ffp = self.ensure_ffmpeg()
-            is_url = (self.source_stack.get_visible_child_name() == "url")
-            tf = self.download_from_url(self.get_ytdlp_executable(), ffm, self.entry_url.get_text().strip()) if is_url else self.entry_file.get_text()
+            is_url = analysis_settings["source_mode"] == "url"
+            video_info = None
+            if is_url:
+                tf = self.download_from_url(
+                    self.get_ytdlp_executable(),
+                    ffm,
+                    analysis_settings["source_url"],
+                )
+                video_info = self.cached_video_info
+            else:
+                tf = analysis_settings["source_file"]
             if self.current_target_file != tf:
                 self.current_project_path = None
-                self.auto_fill_metadata(tf)
+                self.auto_fill_metadata(tf, video_info)
             self.current_target_file = tf
             tdur = self.get_duration(ffp, tf)
             self.total_duration = tdur
             segs = []
-            if self.mode_stack.get_visible_child_name() == "chapters":
+            if analysis_settings["analysis_mode"] == "chapters":
                 self.set_progress(pulse=True, status="Analyse des chapitres...")
                 res = subprocess.run([ffp, "-v", "quiet", "-print_format", "json", "-show_chapters", tf], capture_output=True, text=True)
                 for i, ch in enumerate(json.loads(res.stdout).get("chapters", []), 1):
@@ -2538,7 +3043,9 @@ class ConcertSplitterWindow(Gtk.Window):
                 if not segs and tdur > 0:
                     segs.append((0.0, tdur, "Piste 01", True))
             else:
-                th, du, mt = int(self.spin_thresh.get_value()), self.spin_dur.get_value(), float(self.spin_min_track.get_value())
+                th = int(analysis_settings["silence_threshold"])
+                du = analysis_settings["silence_duration"]
+                mt = float(analysis_settings["minimum_track_duration"])
                 self.set_progress(pulse=True, status="Détection des silences...")
                 p_sil = subprocess.Popen(
                     [ffm, "-i", tf, "-af", f"silencedetect=noise={th}dB:d={du}", "-f", "null", "-"],
@@ -2585,42 +3092,67 @@ class ConcertSplitterWindow(Gtk.Window):
 
     def on_extract_clicked(self, widget):
         self.stop_audio_preview()
+        extraction_settings = {
+            "segments": list(self.detected_segments),
+            "source_file": self.current_target_file,
+            "cover_path": self.current_cover_path,
+            "format": self.combo_fmt.get_active_text(),
+            "artist": self.entry_artist.get_text().strip(),
+            "album": self.entry_album.get_text().strip(),
+            "year": self.entry_year.get_text().strip(),
+            "output_dir": self.entry_out.get_text(),
+            "fade": self.chk_fade.get_active(),
+            "normalize": self.chk_norm.get_active(),
+        }
         self.set_buttons_sensitive(False)
-        threading.Thread(target=self.run_extraction, daemon=True).start()
+        threading.Thread(
+            target=self.run_extraction,
+            args=(extraction_settings,),
+            daemon=True,
+        ).start()
 
-    def run_extraction(self):
+    def run_extraction(self, extraction_settings):
         try:
             export_segments = [
-                segment for segment in self.detected_segments if segment[3]
+                segment
+                for segment in extraction_settings["segments"]
+                if segment[3]
             ]
             if not export_segments:
                 raise ValueError("Aucune piste n'est cochée pour l'export.")
             ffm, _ = self.ensure_ffmpeg()
-            fmt = self.combo_fmt.get_active_text()
+            fmt = extraction_settings["format"]
             if fmt not in EXPORT_FORMATS:
                 raise ValueError(f"Format d'export invalide : {fmt!r}.")
             copy_mode = fmt == DIRECT_COPY_FORMAT
-            output_ext = os.path.splitext(self.current_target_file)[1].lstrip(".").lower() if copy_mode else fmt
+            source_file = extraction_settings["source_file"]
+            cover_path = extraction_settings["cover_path"]
+            output_ext = os.path.splitext(source_file)[1].lstrip(".").lower() if copy_mode else fmt
             if not output_ext:
                 raise ValueError(
                     "Impossible de déterminer l'extension du fichier audio source pour la copie directe."
                 )
-            artist, album, year = self.entry_artist.get_text().strip(), self.entry_album.get_text().strip(), self.entry_year.get_text().strip()
+            artist = extraction_settings["artist"]
+            album = extraction_settings["album"]
+            year = extraction_settings["year"]
             if not album:
-                album = os.path.splitext(os.path.basename(self.current_target_file))[0]
-            out_dir = os.path.join(self.entry_out.get_text(), self.sanitize_filename(f"{artist} - {album}" if artist else album))
+                album = os.path.splitext(os.path.basename(source_file))[0]
+            out_dir = os.path.join(
+                extraction_settings["output_dir"],
+                self.sanitize_filename(f"{artist} - {album}" if artist else album),
+            )
             os.makedirs(out_dir, exist_ok=True)
             cov = None
             if (
-                self.current_cover_path
-                and os.path.isfile(self.current_cover_path)
+                cover_path
+                and os.path.isfile(cover_path)
                 and output_ext in COVER_COMPATIBLE_FORMATS
             ):
                 cov = os.path.join(out_dir, "cover.jpg")
                 fd, tmp_cov = tempfile.mkstemp(prefix=".concert_splitter_cover-", suffix=".jpg", dir=out_dir)
                 os.close(fd)
                 try:
-                    subprocess.run([ffm, "-y", "-v", "error", "-i", self.current_cover_path, "-vf", r"crop=min(iw\,ih):min(iw\,ih),scale=800:800", tmp_cov], check=True)
+                    subprocess.run([ffm, "-y", "-v", "error", "-i", cover_path, "-vf", r"crop=min(iw\,ih):min(iw\,ih),scale=800:800", tmp_cov], check=True)
                     os.replace(tmp_cov, cov)
                 finally:
                     if os.path.exists(tmp_cov):
@@ -2640,9 +3172,9 @@ class ConcertSplitterWindow(Gtk.Window):
                 self.set_progress((i - 1) / tot, f"Extraction ({i}/{tot}) : {title}.{output_ext}", False)
                 af = []
                 if not copy_mode:
-                    if self.chk_norm.get_active():
+                    if extraction_settings["normalize"]:
                         af.append("loudnorm=I=-16:TP=-1.5:LRA=11")
-                    if self.chk_fade.get_active() and (e - s) > 2.0:
+                    if extraction_settings["fade"] and (e - s) > 2.0:
                         af.append(f"afade=t=in:st=0:d=0.5,afade=t=out:st={max(0.0, e - s - 0.5):.3f}:d=0.5")
                 af_args = ["-af", ",".join(af)] if af else []
                 clean_t = re.sub(r"^\d+\s*-\s*", "", title).strip()
@@ -2660,9 +3192,9 @@ class ConcertSplitterWindow(Gtk.Window):
                     ]
                     if output_ext in ("mp3", "m4a", "flac"):
                         cover_args.extend(["-id3v2_version", "3"])
-                    cmd = [ffm, "-y", "-v", "error", "-ss", str(s), "-to", str(e), "-i", self.current_target_file, "-i", cov, *cover_args, *af_args, *meta, *cargs, out_f]
+                    cmd = [ffm, "-y", "-v", "error", "-ss", str(s), "-to", str(e), "-i", source_file, "-i", cov, *cover_args, *af_args, *meta, *cargs, out_f]
                 else:
-                    cmd = [ffm, "-y", "-v", "error", "-ss", str(s), "-to", str(e), "-i", self.current_target_file, "-vn", *af_args, *meta, *cargs, out_f]
+                    cmd = [ffm, "-y", "-v", "error", "-ss", str(s), "-to", str(e), "-i", source_file, "-vn", *af_args, *meta, *cargs, out_f]
                 fd, tmp_out = tempfile.mkstemp(prefix=".concert_splitter-", suffix=f".{output_ext}", dir=out_dir)
                 os.close(fd)
                 cmd[-1] = tmp_out
@@ -2673,6 +3205,8 @@ class ConcertSplitterWindow(Gtk.Window):
                     if os.path.exists(tmp_out):
                         os.remove(tmp_out)
             self.last_output_folder = out_dir
+            self._extraction_succeeded = True
+            self._clear_autosave_file()
             self.set_progress(1.0, f"Terminé ! {tot} pistes extraites.", False)
             GLib.idle_add(self._dlg, Gtk.MessageType.INFO, "Extraction terminée", f"{tot} pistes enregistrées dans :\n{out_dir}")
         except Exception as e:
@@ -2683,6 +3217,7 @@ class ConcertSplitterWindow(Gtk.Window):
 
 if __name__ == "__main__":
     win = ConcertSplitterWindow()
-    win.connect("destroy", Gtk.main_quit)
+    win.connect("destroy", win.on_window_destroy)
     win.show_all()
+    GLib.timeout_add(600, win._restore_autosave_if_available)
     Gtk.main()
