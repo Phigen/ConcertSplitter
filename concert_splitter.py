@@ -274,6 +274,13 @@ class ConcertSplitterWindow(Gtk.Window):
         self._setting_year_programmatically = False
         self.current_target_file = None
         self.current_cover_path = None
+        self.web_cover_candidates = []
+        self.cover_crop_offset = 0.0
+        self.cover_crop_offset_y = 0.0
+        self.cover_zoom = 1.0
+        self._cover_canvas_pixbufs = {}
+        self._cover_canvas_drag = {}
+        self._cover_canvas_crop_states = {}
         self.current_project_path = None
         self.last_output_folder = None
         self.total_duration = 0.0
@@ -335,6 +342,9 @@ class ConcertSplitterWindow(Gtk.Window):
                 "mastering_preset": self.combo_mastering.get_active_text(),
             },
             "cover_path": self.current_cover_path,
+            "cover_crop_offset": self.cover_crop_offset,
+            "cover_crop_offset_y": self.cover_crop_offset_y,
+            "cover_zoom": self.cover_zoom,
             "segments": [
                 {"start": start, "end": end, "title": title, "enabled": enabled}
                 for start, end, title, enabled in self.detected_segments
@@ -685,10 +695,10 @@ class ConcertSplitterWindow(Gtk.Window):
 
         frame_img = Gtk.Frame()
         frame_img.get_style_context().add_class("cover-frame")
-        self.img_cover = Gtk.Image()
-        self.img_cover.set_size_request(96, 96)
+        self.cover_area = Gtk.DrawingArea()
+        self._configure_cover_canvas(self.cover_area, 96)
         self.set_default_cover_icon()
-        frame_img.add(self.img_cover)
+        frame_img.add(self.cover_area)
         vbox_cov.pack_start(frame_img, False, False, 0)
 
         # Champs Artiste / Album / Année à droite de la pochette
@@ -906,6 +916,10 @@ class ConcertSplitterWindow(Gtk.Window):
         self.r_title = Gtk.CellRendererText()
         self.r_title.set_property("editable", True)
         self.r_title.connect("edited", self.on_title_edited)
+        self.r_title.connect(
+            "editing-started",
+            self.on_title_editing_started,
+        )
         c_title = Gtk.TreeViewColumn("Nom de la piste (double-clic pour renommer)", self.r_title, text=2)
         c_title.set_min_width(300)
         c_title.set_expand(True)
@@ -1649,6 +1663,23 @@ class ConcertSplitterWindow(Gtk.Window):
         dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, "Appliquer la sélection", Gtk.ResponseType.OK)
         dialog.set_default_size(560, 440)
 
+        original_crop = (
+            self.cover_crop_offset,
+            self.cover_crop_offset_y,
+            self.cover_zoom,
+        )
+        selected_cover = {
+            "source": None,
+            "path": None,
+            "url": None,
+        }
+        dialog_state = {
+            "closed": False,
+            "search_generation": 0,
+        }
+        clipboard_image_counter = 0
+        clipboard_covers = {}
+
         box = dialog.get_content_area()
         box.set_spacing(8)
         box.set_border_width(12)
@@ -1668,21 +1699,115 @@ class ConcertSplitterWindow(Gtk.Window):
         btn_google = Gtk.Button(label="Google Images ↗")
         hbox_search.pack_start(btn_google, False, False, 0)
 
-        lbl_info = Gtk.Label(label="Cliquez sur Rechercher pour afficher les pochettes officielles (1:1).", xalign=0)
+        btn_paste = Gtk.Button(label="📋 Coller l'image copiée")
+        btn_paste.set_tooltip_text(
+            "Coller depuis le presse-papiers (Ctrl+V), puis cadrer l'image."
+        )
+        dialog.get_action_area().pack_start(btn_paste, False, False, 0)
+
+        lbl_info = Gtk.Label(
+            label=(
+                "Sélectionnez une pochette ou collez une image. "
+                "Glisser : cadrer • Molette : zoom • Double-clic : recentrer."
+            ),
+            xalign=0,
+        )
+        lbl_info.set_line_wrap(True)
         box.pack_start(lbl_info, False, False, 0)
+
+        covers_box = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=10,
+        )
+        box.pack_start(covers_box, True, True, 0)
+
+        preview_area = Gtk.DrawingArea()
+        self._configure_cover_canvas(preview_area, 240)
+        draft_crop = list(original_crop)
+        self._cover_canvas_crop_states[preview_area] = draft_crop
+        covers_box.pack_start(preview_area, False, False, 0)
+
+        gallery_overlay = Gtk.Overlay()
+        covers_box.pack_start(gallery_overlay, True, True, 0)
 
         scrolled = Gtk.ScrolledWindow()
         scrolled.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         scrolled.set_shadow_type(Gtk.ShadowType.IN)
-        box.pack_start(scrolled, True, True, 0)
+        gallery_overlay.add(scrolled)
 
         iconview = Gtk.IconView()
-        liststore_covers = Gtk.ListStore(GdkPixbuf.Pixbuf, str, str)
+        liststore_covers = Gtk.ListStore(
+            GdkPixbuf.Pixbuf, str, str, str, str
+        )
         iconview.set_model(liststore_covers)
         iconview.set_pixbuf_column(0)
         iconview.set_text_column(1)
         iconview.set_item_width(135)
         scrolled.add(iconview)
+
+        empty_gallery_label = Gtk.Label(
+            label=(
+                "📋 Collez une ou plusieurs images ici (Ctrl+V)\n"
+                "ou cliquez sur Rechercher ci-dessus"
+            )
+        )
+        empty_gallery_label.set_justify(Gtk.Justification.CENTER)
+        empty_gallery_label.set_halign(Gtk.Align.CENTER)
+        empty_gallery_label.set_valign(Gtk.Align.CENTER)
+        empty_gallery_label.set_line_wrap(True)
+        empty_gallery_label.set_opacity(0.55)
+        gallery_overlay.add_overlay(empty_gallery_label)
+
+        def update_empty_gallery(*_args):
+            empty_gallery_label.set_visible(len(liststore_covers) == 0)
+
+        liststore_covers.connect("row-inserted", update_empty_gallery)
+        liststore_covers.connect("row-deleted", update_empty_gallery)
+
+        def remember_candidate(thumbnail, label, reference, source, pixbuf):
+            candidate = next(
+                (
+                    item
+                    for item in self.web_cover_candidates
+                    if item["source"] == source
+                    and item["reference"] == reference
+                ),
+                None,
+            )
+            if candidate is None:
+                candidate = {
+                    "thumbnail": thumbnail,
+                    "label": label,
+                    "reference": reference,
+                    "source": source,
+                    "pixbuf": pixbuf,
+                    "applied_path": (
+                        reference if source == "clipboard" else None
+                    ),
+                }
+                self.web_cover_candidates.append(candidate)
+            else:
+                candidate["thumbnail"] = thumbnail
+                candidate["label"] = label
+                candidate["pixbuf"] = pixbuf
+            return candidate
+
+        def add_candidate_to_gallery(candidate):
+            for row in liststore_covers:
+                if (
+                    row[2] == candidate["reference"]
+                    and row[3] == candidate["source"]
+                ):
+                    return
+            liststore_covers.append(
+                [
+                    candidate["thumbnail"],
+                    candidate["label"],
+                    candidate["reference"],
+                    candidate["source"],
+                    candidate["applied_path"] or "",
+                ]
+            )
 
         def open_google(_btn):
             q = urllib.parse.quote_plus(entry_q.get_text().strip() + " album cover")
@@ -1692,9 +1817,10 @@ class ConcertSplitterWindow(Gtk.Window):
             q = entry_q.get_text().strip()
             if not q:
                 return
+            dialog_state["search_generation"] += 1
+            generation = dialog_state["search_generation"]
             btn_search.set_sensitive(False)
             lbl_info.set_text("Recherche en cours...")
-            liststore_covers.clear()
 
             def worker():
                 try:
@@ -1714,18 +1840,40 @@ class ConcertSplitterWindow(Gtk.Window):
                         loader.write(img_bytes)
                         loader.close()
                         pb = loader.get_pixbuf()
-                        loaded.append((pb, title_lbl, hi_res_url))
+                        if pb is None:
+                            continue
+                        loaded.append((pb, title_lbl, hi_res_url, "itunes"))
 
                     def update_ui():
-                        for pb, t, u in loaded:
-                            liststore_covers.append([pb, t, u])
-                        lbl_info.set_text(f"{len(loaded)} pochettes trouvées (double-cliquez pour choisir)." if loaded else "Aucun résultat. Essayez Google Images ↗")
+                        if (
+                            dialog_state["closed"]
+                            or generation != dialog_state["search_generation"]
+                        ):
+                            return False
+                        for pb, t, u, source in loaded:
+                            candidate = remember_candidate(
+                                pb, t, u, source, pb
+                            )
+                            add_candidate_to_gallery(candidate)
+                        lbl_info.set_text(
+                            f"{len(loaded)} pochettes trouvées. "
+                            "Sélectionnez une image pour la cadrer."
+                            if loaded
+                            else "Aucun résultat. Essayez Google Images ↗"
+                        )
                         btn_search.set_sensitive(True)
+                        return False
+
                     GLib.idle_add(update_ui)
                 except Exception as err:
                     error_message = f"Erreur de recherche : {err}"
 
                     def show_search_error():
+                        if (
+                            dialog_state["closed"]
+                            or generation != dialog_state["search_generation"]
+                        ):
+                            return False
                         lbl_info.set_text(error_message)
                         btn_search.set_sensitive(True)
                         return False
@@ -1734,27 +1882,220 @@ class ConcertSplitterWindow(Gtk.Window):
 
             threading.Thread(target=worker, daemon=True).start()
 
+        def on_cover_selection_changed(view):
+            selected = view.get_selected_items()
+            if not selected:
+                return
+            tree_iter = liststore_covers.get_iter(selected[0])
+            source = liststore_covers.get_value(tree_iter, 3)
+            cover_ref = liststore_covers.get_value(tree_iter, 2)
+            applied_path = liststore_covers.get_value(tree_iter, 4)
+            matches_current_cover = (
+                applied_path
+                and self.current_cover_path
+                and os.path.normcase(os.path.abspath(applied_path))
+                == os.path.normcase(
+                    os.path.abspath(self.current_cover_path)
+                )
+            )
+            if source == "clipboard":
+                pixbuf = clipboard_covers[cover_ref]
+                selected_cover.update(
+                    source="clipboard",
+                    path=cover_ref,
+                    url=None,
+                )
+            else:
+                pixbuf = liststore_covers.get_value(tree_iter, 0)
+                selected_cover.update(
+                    source="itunes",
+                    path=None,
+                    url=cover_ref,
+                )
+            if matches_current_cover:
+                self._set_cover_canvas_crop_state(
+                    preview_area,
+                    original_crop,
+                )
+            self._set_cover_canvas_pixbuf(
+                preview_area,
+                pixbuf,
+                reset_crop=not matches_current_cover,
+            )
+            lbl_info.set_text(
+                "Image sélectionnée. Glissez pour cadrer, molette pour zoomer."
+            )
+
+        def paste_clipboard_image(*_args):
+            nonlocal clipboard_image_counter
+            clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+            pixbuf = clipboard.wait_for_image()
+            if pixbuf is None:
+                lbl_info.set_text(
+                    "Aucune image dans le presse-papiers. Copiez une image "
+                    "depuis Google Images puis réessayez."
+                )
+                return False
+            clipboard_image_counter += 1
+            dest_cover = os.path.join(
+                self.temp_dir,
+                f"clipboard_cover_{clipboard_image_counter}.png",
+            )
+            while os.path.exists(dest_cover):
+                clipboard_image_counter += 1
+                dest_cover = os.path.join(
+                    self.temp_dir,
+                    f"clipboard_cover_{clipboard_image_counter}.png",
+                )
+            try:
+                pixbuf.savev(dest_cover, "png", [], [])
+            except (GLib.Error, OSError, ValueError) as error:
+                lbl_info.set_text(f"Impossible d'enregistrer l'image copiée : {error}")
+                return False
+
+            width = pixbuf.get_width()
+            height = pixbuf.get_height()
+            scale = min(100.0 / width, 100.0 / height, 1.0)
+            thumbnail = pixbuf.scale_simple(
+                max(1, int(round(width * scale))),
+                max(1, int(round(height * scale))),
+                GdkPixbuf.InterpType.BILINEAR,
+            )
+            if thumbnail is None:
+                lbl_info.set_text("Impossible de créer la miniature de l'image copiée.")
+                return False
+
+            clipboard_covers[dest_cover] = pixbuf
+            iconview.unselect_all()
+            candidate = remember_candidate(
+                thumbnail,
+                "Image collée",
+                dest_cover,
+                "clipboard",
+                pixbuf,
+            )
+            liststore_covers.insert(
+                0,
+                [
+                    candidate["thumbnail"],
+                    candidate["label"],
+                    candidate["reference"],
+                    candidate["source"],
+                    candidate["applied_path"] or "",
+                ],
+            )
+            pasted_path = Gtk.TreePath.new_from_indices([0])
+            iconview.select_path(pasted_path)
+            iconview.scroll_to_path(pasted_path, False, 0.0, 0.0)
+            return True
+
+        def on_dialog_key_press(_dialog, event):
+            if (
+                event.state & Gdk.ModifierType.CONTROL_MASK
+                and event.keyval in (Gdk.KEY_v, Gdk.KEY_V)
+            ):
+                paste_clipboard_image()
+                return True
+            return False
+
         btn_google.connect("clicked", open_google)
         btn_search.connect("clicked", do_search)
         entry_q.connect("activate", do_search)
-        iconview.connect("item-activated", lambda iv, p: dialog.response(Gtk.ResponseType.OK))
+        entry_q.connect("key-press-event", on_dialog_key_press)
+        btn_paste.connect("clicked", paste_clipboard_image)
+        iconview.connect("selection-changed", on_cover_selection_changed)
+        iconview.connect(
+            "item-activated",
+            lambda view, path: view.select_path(path),
+        )
+        dialog.connect("key-press-event", on_dialog_key_press)
+
+        selected_candidate_index = None
+        current_cover_path = (
+            os.path.normcase(os.path.abspath(self.current_cover_path))
+            if self.current_cover_path
+            else None
+        )
+        for candidate in self.web_cover_candidates:
+            if candidate["source"] == "clipboard":
+                clipboard_covers[candidate["reference"]] = candidate["pixbuf"]
+            candidate_iter = liststore_covers.append(
+                [
+                    candidate["thumbnail"],
+                    candidate["label"],
+                    candidate["reference"],
+                    candidate["source"],
+                    candidate["applied_path"] or "",
+                ]
+            )
+            candidate_path = (
+                candidate["reference"]
+                if candidate["source"] == "clipboard"
+                else candidate["applied_path"]
+            )
+            if (
+                candidate_path
+                and current_cover_path
+                and os.path.normcase(os.path.abspath(candidate_path))
+                == current_cover_path
+            ):
+                selected_candidate_index = liststore_covers.get_path(
+                    candidate_iter
+                )
 
         dialog.show_all()
-        if default_query:
+        update_empty_gallery()
+        if selected_candidate_index is not None:
+            iconview.select_path(selected_candidate_index)
+            iconview.scroll_to_path(
+                selected_candidate_index, False, 0.0, 0.0
+            )
+        if default_query and not self.web_cover_candidates:
             do_search(None)
 
-        if dialog.run() == Gtk.ResponseType.OK:
-            selected = iconview.get_selected_items()
-            if selected:
-                tree_iter = liststore_covers.get_iter(selected[0])
-                chosen_url = liststore_covers.get_value(tree_iter, 2)
+        response = dialog.run()
+        dialog_state["closed"] = True
+        dialog_state["search_generation"] += 1
+        if response == Gtk.ResponseType.OK:
+            if selected_cover["source"] == "clipboard":
+                (
+                    self.cover_crop_offset,
+                    self.cover_crop_offset_y,
+                    self.cover_zoom,
+                ) = draft_crop
+                self.update_cover_preview(
+                    selected_cover["path"],
+                    preserve_crop=True,
+                )
+            elif selected_cover["source"] == "itunes":
                 dest_cover = os.path.join(self.temp_dir, "web_cover.jpg")
                 try:
-                    urllib.request.urlretrieve(chosen_url, dest_cover)
-                    self.update_cover_preview(dest_cover)
-                except Exception as e:
-                    self.show_error(f"Impossible de télécharger l'image : {e}")
+                    urllib.request.urlretrieve(
+                        selected_cover["url"],
+                        dest_cover,
+                    )
+                    for candidate in self.web_cover_candidates:
+                        if candidate["source"] == "itunes":
+                            candidate["applied_path"] = None
+                            if candidate["reference"] == selected_cover["url"]:
+                                candidate["applied_path"] = dest_cover
+                    (
+                        self.cover_crop_offset,
+                        self.cover_crop_offset_y,
+                        self.cover_zoom,
+                    ) = draft_crop
+                    self.update_cover_preview(
+                        dest_cover,
+                        preserve_crop=True,
+                    )
+                except Exception as error:
+                    self.show_error(
+                        f"Impossible de télécharger l'image : {error}"
+                    )
         dialog.destroy()
+        self._cover_canvas_pixbufs.pop(preview_area, None)
+        self._cover_canvas_drag.pop(preview_area, None)
+        self._cover_canvas_crop_states.pop(preview_area, None)
 
     # --- LECTURE AUDIO AVEC CURSEUR ANIMÉ ---
     def _stop_playback_timer(self):
@@ -3154,25 +3495,356 @@ class ConcertSplitterWindow(Gtk.Window):
         dialog.destroy()
 
     def set_default_cover_icon(self):
-        self.img_cover.set_from_icon_name("media-optical", Gtk.IconSize.DIALOG)
+        if hasattr(self, "cover_area"):
+            self._set_cover_canvas_pixbuf(self.cover_area, None)
 
-    def update_cover_preview(self, image_path):
-        GLib.idle_add(self._apply_cover_preview, image_path)
+    def _compute_smart_square_crop(self, pixbuf):
+        width = pixbuf.get_width()
+        height = pixbuf.get_height()
+        side = min(width, height)
+        if side <= 0:
+            return 0, 0, 0, 0
+        if width == height:
+            return 0, 0, side, side
 
-    def _apply_cover_preview(self, image_path):
+        if width > height:
+            max_x = width - side
+            preferred_x = max_x // 2
+            preferred_y = None
+            candidates = [
+                (x, 0)
+                for x in sorted({0, preferred_x, max_x})
+            ]
+        else:
+            max_y = height - side
+            preferred_x = None
+            preferred_y = max_y // 3
+            candidates = [
+                (0, y)
+                for y in sorted(
+                    {0, preferred_y, max_y // 2, max_y}
+                )
+            ]
+
+        pixels = pixbuf.get_pixels()
+        channels = pixbuf.get_n_channels()
+        rowstride = pixbuf.get_rowstride()
+        grid_size = min(24, side)
+
+        def detail_score(crop_x, crop_y):
+            samples = []
+            for grid_y in range(grid_size):
+                sample_y = crop_y + min(
+                    side - 1,
+                    int((grid_y + 0.5) * side / grid_size),
+                )
+                row = []
+                for grid_x in range(grid_size):
+                    sample_x = crop_x + min(
+                        side - 1,
+                        int((grid_x + 0.5) * side / grid_size),
+                    )
+                    offset = sample_y * rowstride + sample_x * channels
+                    luminance = (
+                        0.2126 * pixels[offset]
+                        + 0.7152 * pixels[offset + 1]
+                        + 0.0722 * pixels[offset + 2]
+                    )
+                    row.append(luminance)
+                samples.append(row)
+
+            values = [value for row in samples for value in row]
+            mean = sum(values) / len(values)
+            variance = sum((value - mean) ** 2 for value in values) / len(values)
+            contrast = math.sqrt(variance)
+            detail_total = 0.0
+            detail_count = 0
+            for grid_y, row in enumerate(samples):
+                for grid_x, value in enumerate(row):
+                    if grid_x:
+                        detail_total += abs(value - row[grid_x - 1])
+                        detail_count += 1
+                    if grid_y:
+                        detail_total += abs(
+                            value - samples[grid_y - 1][grid_x]
+                        )
+                        detail_count += 1
+            average_detail = detail_total / max(1, detail_count)
+            return average_detail + 0.1 * contrast
+
+        best_crop = candidates[0]
+        best_score = float("-inf")
+        for crop_x, crop_y in candidates:
+            score = detail_score(crop_x, crop_y)
+            if (
+                (crop_x == preferred_x and preferred_x is not None)
+                or (crop_y == preferred_y and preferred_y is not None)
+            ):
+                score += 0.75
+            if score > best_score:
+                best_crop = (crop_x, crop_y)
+                best_score = score
+
+        return best_crop[0], best_crop[1], side, side
+
+    def _configure_cover_canvas(self, area, size):
+        area.set_size_request(size, size)
+        area.add_events(
+            Gdk.EventMask.BUTTON_PRESS_MASK
+            | Gdk.EventMask.BUTTON_RELEASE_MASK
+            | Gdk.EventMask.POINTER_MOTION_MASK
+            | Gdk.EventMask.SCROLL_MASK
+            | Gdk.EventMask.SMOOTH_SCROLL_MASK
+        )
+        area.connect("draw", self._draw_cover_canvas)
+        area.connect("button-press-event", self._on_cover_canvas_button_press)
+        area.connect("button-release-event", self._on_cover_canvas_button_release)
+        area.connect("motion-notify-event", self._on_cover_canvas_motion)
+        area.connect("scroll-event", self._on_cover_canvas_scroll)
+        self._cover_canvas_pixbufs[area] = None
+
+    def _compute_cover_crop_rect(self, pixbuf, crop_state=None):
+        width = pixbuf.get_width()
+        height = pixbuf.get_height()
+        base_side = min(width, height)
+        if crop_state is None:
+            offset_x = self.cover_crop_offset
+            offset_y = self.cover_crop_offset_y
+            zoom = self.cover_zoom
+        else:
+            offset_x, offset_y, zoom = crop_state
+        zoom = min(2.0, max(1.0, float(zoom)))
+        crop_side = max(1, min(base_side, int(round(base_side / zoom))))
+        max_x = width - crop_side
+        max_y = height - crop_side
+        offset_x = min(1.0, max(-1.0, float(offset_x)))
+        offset_y = min(1.0, max(-1.0, float(offset_y)))
+        crop_x = int(round(max_x * (offset_x + 1.0) / 2.0))
+        crop_y = int(round(max_y * (offset_y + 1.0) / 2.0))
+        crop_x = min(max_x, max(0, crop_x))
+        crop_y = min(max_y, max(0, crop_y))
+        return crop_x, crop_y, crop_side, crop_side
+
+    def _get_cover_canvas_crop_state(self, area):
+        return self._cover_canvas_crop_states.get(
+            area,
+            (
+                self.cover_crop_offset,
+                self.cover_crop_offset_y,
+                self.cover_zoom,
+            ),
+        )
+
+    def _set_cover_canvas_crop_state(self, area, crop_state):
+        draft_crop = self._cover_canvas_crop_states.get(area)
+        if draft_crop is not None:
+            draft_crop[:] = crop_state
+        else:
+            (
+                self.cover_crop_offset,
+                self.cover_crop_offset_y,
+                self.cover_zoom,
+            ) = crop_state
+
+    def _queue_cover_canvas_draws(self):
+        for area in tuple(self._cover_canvas_pixbufs):
+            area.queue_draw()
+
+    def _set_cover_canvas_pixbuf(self, area, pixbuf, reset_crop=False):
+        self._cover_canvas_pixbufs[area] = pixbuf
+        if reset_crop:
+            if pixbuf is None:
+                self._set_cover_canvas_crop_state(area, (0.0, 0.0, 1.0))
+            else:
+                crop_x, crop_y, side, _ = (
+                    self._compute_smart_square_crop(pixbuf)
+                )
+                max_x = pixbuf.get_width() - side
+                max_y = pixbuf.get_height() - side
+                self._set_cover_canvas_crop_state(
+                    area,
+                    (
+                        2.0 * crop_x / max_x - 1.0 if max_x else 0.0,
+                        2.0 * crop_y / max_y - 1.0 if max_y else 0.0,
+                        1.0,
+                    ),
+                )
+        self._queue_cover_canvas_draws()
+
+    def _draw_cover_canvas(self, area, context):
+        allocation = area.get_allocation()
+        width = max(1, allocation.width)
+        height = max(1, allocation.height)
+        canvas_side = min(width, height)
+        left = (width - canvas_side) / 2.0
+        top = (height - canvas_side) / 2.0
+        context.set_source_rgb(0.10, 0.12, 0.16)
+        context.rectangle(left, top, canvas_side, canvas_side)
+        context.fill()
+
+        pixbuf = self._cover_canvas_pixbufs.get(area)
+        if pixbuf is None:
+            context.set_source_rgba(0.68, 0.74, 0.82, 0.8)
+            context.set_line_width(max(1.0, canvas_side / 32.0))
+            context.arc(
+                left + canvas_side / 2.0,
+                top + canvas_side / 2.0,
+                canvas_side * 0.28,
+                0,
+                2 * math.pi,
+            )
+            context.stroke()
+            context.arc(
+                left + canvas_side / 2.0,
+                top + canvas_side / 2.0,
+                canvas_side * 0.07,
+                0,
+                2 * math.pi,
+            )
+            context.stroke()
+            return False
+
+        crop_x, crop_y, crop_side, _ = self._compute_cover_crop_rect(
+            pixbuf,
+            self._get_cover_canvas_crop_state(area),
+        )
+        cropped = pixbuf.new_subpixbuf(crop_x, crop_y, crop_side, crop_side)
+        scaled = cropped.scale_simple(
+            canvas_side,
+            canvas_side,
+            GdkPixbuf.InterpType.BILINEAR,
+        )
+        if scaled is not None:
+            Gdk.cairo_set_source_pixbuf(context, scaled, left, top)
+            context.paint()
+        return False
+
+    def _cover_canvas_size(self, area):
+        allocation = area.get_allocation()
+        size = min(allocation.width, allocation.height)
+        if size > 1:
+            return size
+        requested_width, requested_height = area.get_size_request()
+        return max(1, min(requested_width, requested_height))
+
+    def _on_cover_canvas_button_press(self, area, event):
+        if event.button != 1 or self._cover_canvas_pixbufs.get(area) is None:
+            return False
+        if event.type == Gdk.EventType._2BUTTON_PRESS:
+            zoom = self._get_cover_canvas_crop_state(area)[2]
+            self._set_cover_canvas_crop_state(area, (0.0, 0.0, zoom))
+            self._queue_cover_canvas_draws()
+            if area is self.cover_area:
+                self._schedule_autosave()
+            return True
+        crop_state = self._get_cover_canvas_crop_state(area)
+        self._cover_canvas_drag[area] = (
+            event.x,
+            event.y,
+            crop_state[0],
+            crop_state[1],
+        )
+        return True
+
+    def _on_cover_canvas_button_release(self, area, _event):
+        if area not in self._cover_canvas_drag:
+            return False
+        del self._cover_canvas_drag[area]
+        if area is self.cover_area:
+            self._schedule_autosave()
+        return True
+
+    def _on_cover_canvas_motion(self, area, event):
+        drag = self._cover_canvas_drag.get(area)
+        pixbuf = self._cover_canvas_pixbufs.get(area)
+        if drag is None or pixbuf is None:
+            return False
+        start_x, start_y, offset_x, offset_y = drag
+        crop_state = self._get_cover_canvas_crop_state(area)
+        _, _, crop_side, _ = self._compute_cover_crop_rect(
+            pixbuf,
+            crop_state,
+        )
+        canvas_size = self._cover_canvas_size(area)
+        max_x = pixbuf.get_width() - crop_side
+        max_y = pixbuf.get_height() - crop_side
+        new_offset_x, new_offset_y, zoom = crop_state
+        if max_x > 0:
+            new_offset_x = min(
+                1.0,
+                max(
+                    -1.0,
+                    offset_x
+                    - 2.0
+                    * (event.x - start_x)
+                    * crop_side
+                    / (canvas_size * max_x),
+                ),
+            )
+        if max_y > 0:
+            new_offset_y = min(
+                1.0,
+                max(
+                    -1.0,
+                    offset_y
+                    - 2.0
+                    * (event.y - start_y)
+                    * crop_side
+                    / (canvas_size * max_y),
+                ),
+            )
+        self._set_cover_canvas_crop_state(
+            area,
+            (new_offset_x, new_offset_y, zoom),
+        )
+        self._queue_cover_canvas_draws()
+        return True
+
+    def _on_cover_canvas_scroll(self, area, event):
+        if self._cover_canvas_pixbufs.get(area) is None:
+            return False
+        if event.direction == Gdk.ScrollDirection.UP:
+            zoom_delta = 0.1
+        elif event.direction == Gdk.ScrollDirection.DOWN:
+            zoom_delta = -0.1
+        elif event.direction == Gdk.ScrollDirection.SMOOTH:
+            has_deltas, _delta_x, delta_y = event.get_scroll_deltas()
+            if not has_deltas or delta_y == 0:
+                return False
+            zoom_delta = -0.1 * delta_y
+        else:
+            return False
+        offset_x, offset_y, zoom = self._get_cover_canvas_crop_state(area)
+        new_zoom = min(2.0, max(1.0, zoom + zoom_delta))
+        if new_zoom == zoom:
+            return True
+        self._set_cover_canvas_crop_state(
+            area,
+            (offset_x, offset_y, round(new_zoom, 2)),
+        )
+        self._queue_cover_canvas_draws()
+        if area is self.cover_area:
+            self._schedule_autosave()
+        return True
+
+    def update_cover_preview(self, image_path, preserve_crop=False):
+        GLib.idle_add(
+            self._apply_cover_preview,
+            image_path,
+            not preserve_crop,
+        )
+
+    def _apply_cover_preview(self, image_path, reset_crop=True):
         if image_path:
             try:
                 if not os.path.isfile(image_path):
                     raise OSError(f"Fichier introuvable : {image_path}")
                 pb = GdkPixbuf.Pixbuf.new_from_file(image_path)
-                side = min(pb.get_width(), pb.get_height())
-                sq = pb.new_subpixbuf((pb.get_width() - side) // 2, (pb.get_height() - side) // 2, side, side)
-                scaled = sq.scale_simple(
-                    92, 92, GdkPixbuf.InterpType.BILINEAR
+                self._set_cover_canvas_pixbuf(
+                    self.cover_area,
+                    pb,
+                    reset_crop=reset_crop,
                 )
-                if scaled is None:
-                    raise ValueError("Impossible de redimensionner l'image.")
-                self.img_cover.set_from_pixbuf(scaled)
                 self.current_cover_path = image_path
                 self.btn_clear_cover.set_sensitive(True)
                 self._schedule_autosave()
@@ -3184,6 +3856,11 @@ class ConcertSplitterWindow(Gtk.Window):
                     exc_info=True,
                 )
                 self.set_progress(status="Pochette invalide ou illisible")
+        self._set_cover_canvas_pixbuf(
+            self.cover_area,
+            None,
+            reset_crop=reset_crop,
+        )
         self.current_cover_path = None
         self.set_default_cover_icon()
         self.btn_clear_cover.set_sensitive(False)
@@ -3298,6 +3975,12 @@ class ConcertSplitterWindow(Gtk.Window):
     def on_window_key_press(self, widget, event):
         if self._text_editor_has_focus():
             return False
+
+        if event.keyval == Gdk.KEY_F2:
+            _, paths = self.treeview.get_selection().get_selected_rows()
+            if len(paths) == 1:
+                self._select_and_edit_title_path(paths[0])
+                return True
 
         if (event.state & Gdk.ModifierType.CONTROL_MASK) and event.keyval in (Gdk.KEY_z, Gdk.KEY_Z):
             if self.undo_stack and self.btn_undo.get_sensitive():
@@ -3509,6 +4192,41 @@ class ConcertSplitterWindow(Gtk.Window):
             self.detected_segments[idx] = (s, e, new_text.strip(), enabled)
             self.liststore[idx][2] = new_text.strip()
 
+    def on_title_editing_started(self, renderer, editable, path):
+        editable.connect(
+            "key-press-event",
+            self.on_title_editor_key_press,
+            path,
+        )
+
+    def on_title_editor_key_press(self, entry, event, path):
+        if event.keyval not in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab):
+            return False
+
+        current_index = int(path)
+        backwards = (
+            event.keyval == Gdk.KEY_ISO_Left_Tab
+            or bool(event.state & Gdk.ModifierType.SHIFT_MASK)
+        )
+        next_index = current_index + (-1 if backwards else 1)
+        entry.editing_done()
+        if 0 <= next_index < len(self.detected_segments):
+            GLib.idle_add(self._start_title_edit_for_index, next_index)
+        return True
+
+    def _select_and_edit_title_path(self, path):
+        selection = self.treeview.get_selection()
+        selection.unselect_all()
+        selection.select_path(path)
+        self.treeview.set_cursor(path, self.treeview.get_column(2), True)
+
+    def _start_title_edit_for_index(self, index):
+        if not 0 <= index < len(self.detected_segments):
+            return False
+        path = Gtk.TreePath.new_from_string(str(index))
+        self._select_and_edit_title_path(path)
+        return False
+
     def on_rename_clicked(self, widget):
         _, paths = self.treeview.get_selection().get_selected_rows()
         if len(paths) == 1:
@@ -3532,6 +4250,14 @@ class ConcertSplitterWindow(Gtk.Window):
         self.set_buttons_sensitive(True)
 
     def on_tree_key_press(self, widget, event):
+        if (
+            event.keyval == Gdk.KEY_F2
+            and not self._text_editor_has_focus()
+        ):
+            _, paths = self.treeview.get_selection().get_selected_rows()
+            if len(paths) == 1:
+                self._select_and_edit_title_path(paths[0])
+                return True
         if event.keyval == Gdk.KEY_Delete and not self._text_editor_has_focus():
             self.on_delete_clicked(None)
             return True
@@ -3849,6 +4575,41 @@ class ConcertSplitterWindow(Gtk.Window):
             if not cover_bytes:
                 raise ValueError("La pochette intégrée au projet est vide.")
 
+        cover_crop_offset = project.get("cover_crop_offset", 0.0)
+        cover_crop_offset_y = project.get("cover_crop_offset_y", 0.0)
+        cover_zoom = project.get("cover_zoom", 1.0)
+        for field, value in (
+            ("cover_crop_offset", cover_crop_offset),
+            ("cover_crop_offset_y", cover_crop_offset_y),
+            ("cover_zoom", cover_zoom),
+        ):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+            ):
+                raise ValueError(f"Le paramètre « {field} » de la pochette est invalide.")
+        try:
+            cover_crop_offset = float(cover_crop_offset)
+            cover_crop_offset_y = float(cover_crop_offset_y)
+            cover_zoom = float(cover_zoom)
+        except (OverflowError, ValueError):
+            raise ValueError("Les paramètres de cadrage de la pochette sont invalides.") from None
+        if not all(
+            math.isfinite(value)
+            for value in (
+                cover_crop_offset,
+                cover_crop_offset_y,
+                cover_zoom,
+            )
+        ):
+            raise ValueError("Les paramètres de cadrage de la pochette sont invalides.")
+        if not -1.0 <= cover_crop_offset <= 1.0:
+            raise ValueError("Le cadrage horizontal de la pochette est hors limites.")
+        if not -1.0 <= cover_crop_offset_y <= 1.0:
+            raise ValueError("Le cadrage vertical de la pochette est hors limites.")
+        if not 1.0 <= cover_zoom <= 2.0:
+            raise ValueError("Le zoom de la pochette doit être compris entre 1.0 et 2.0.")
+
         raw_segments = project.get("segments")
         if not isinstance(raw_segments, list):
             raise ValueError("La liste des pistes est absente ou invalide.")
@@ -3904,6 +4665,9 @@ class ConcertSplitterWindow(Gtk.Window):
             "metadata": metadata,
             "cover_path": cover_path,
             "cover_bytes": cover_bytes,
+            "cover_crop_offset": cover_crop_offset,
+            "cover_crop_offset_y": cover_crop_offset_y,
+            "cover_zoom": cover_zoom,
             "segments": segments,
             "markers": self._normalize_markers(markers),
         }
@@ -3969,6 +4733,8 @@ class ConcertSplitterWindow(Gtk.Window):
         self.stop_audio_preview()
         self.current_target_file = project["source_file"]
         loaded_project_path = os.path.abspath(project["project_path"])
+        if self.current_project_path != loaded_project_path:
+            self.web_cover_candidates.clear()
         self.current_project_path = (
             None
             if loaded_project_path == os.path.abspath(self._autosave_path)
@@ -4005,6 +4771,9 @@ class ConcertSplitterWindow(Gtk.Window):
         if not (cover_path and os.path.isfile(cover_path)):
             cover_path = project["cover_path"]
         self.current_cover_path = None
+        self.cover_crop_offset = project["cover_crop_offset"]
+        self.cover_crop_offset_y = project["cover_crop_offset_y"]
+        self.cover_zoom = project["cover_zoom"]
         self._last_analyzed_source = (
             None
             if loaded_project_path == os.path.abspath(self._autosave_path)
@@ -4018,7 +4787,8 @@ class ConcertSplitterWindow(Gtk.Window):
             loaded_project_path == os.path.abspath(self._autosave_path)
         )
         self._apply_cover_preview(
-            cover_path if cover_path and os.path.isfile(cover_path) else None
+            cover_path if cover_path and os.path.isfile(cover_path) else None,
+            reset_crop=False,
         )
         self.total_duration = duration
         self.waveform_peaks = waveform_peaks
@@ -4746,6 +5516,11 @@ class ConcertSplitterWindow(Gtk.Window):
         source_identity = self._source_identity(
             source_mode, source_url, source_file
         )
+        if (
+            source_identity is not None
+            and source_identity != self._last_analyzed_source
+        ):
+            self.web_cover_candidates.clear()
         source_changed = (
             source_identity is not None
             and (
@@ -4915,6 +5690,11 @@ class ConcertSplitterWindow(Gtk.Window):
             "segments": list(self.detected_segments),
             "source_file": self.current_target_file,
             "cover_path": self.current_cover_path,
+            "cover_crop_state": (
+                self.cover_crop_offset,
+                self.cover_crop_offset_y,
+                self.cover_zoom,
+            ),
             "format": self.combo_fmt.get_active_text(),
             "artist": self.entry_artist.get_text().strip(),
             "album": self.entry_album.get_text().strip(),
@@ -4979,7 +5759,34 @@ class ConcertSplitterWindow(Gtk.Window):
                 fd, tmp_cov = tempfile.mkstemp(prefix=".concert_splitter_cover-", suffix=".jpg", dir=out_dir)
                 os.close(fd)
                 try:
-                    subprocess.run([ffm, "-y", "-v", "error", "-i", cover_path, "-vf", r"crop=min(iw\,ih):min(iw\,ih),scale=800:800", tmp_cov], check=True)
+                    cover_pixbuf = GdkPixbuf.Pixbuf.new_from_file(cover_path)
+                    crop_x, crop_y, crop_side, _ = (
+                        self._compute_cover_crop_rect(
+                            cover_pixbuf,
+                            extraction_settings.get(
+                                "cover_crop_state",
+                                (0.0, 0.0, 1.0),
+                            ),
+                        )
+                    )
+                    cover_filter = (
+                        f"crop={crop_side}:{crop_side}:{crop_x}:{crop_y},"
+                        "scale=800:800:flags=lanczos,unsharp=3:3:0.35"
+                    )
+                    subprocess.run(
+                        [
+                            ffm,
+                            "-y",
+                            "-v",
+                            "error",
+                            "-i",
+                            cover_path,
+                            "-vf",
+                            cover_filter,
+                            tmp_cov,
+                        ],
+                        check=True,
+                    )
                     os.replace(tmp_cov, cov)
                 finally:
                     if os.path.exists(tmp_cov):
