@@ -2428,9 +2428,86 @@ class ConcertSplitterWindow(Gtk.Window):
             return hours * 3600 + minutes * 60 + seconds
         return None
 
+    def _clean_setlist_ui_line(self, line):
+        line = re.sub(
+            r"\s*(?:[-–—|:]\s*)?play video\s*$",
+            "",
+            line,
+            flags=re.IGNORECASE,
+        )
+        if line.strip().casefold() in {
+            "play video",
+            "play",
+            "view more set times",
+            "share setlist",
+            "edit setlist",
+            "setlist",
+        }:
+            return ""
+        return line
+
+    def _clean_setlist_ui_text(self, text):
+        numbered_line = re.compile(r"^\s*\d{1,3}\s*[.)-]\s+")
+        lines = []
+        for line in text.splitlines():
+            cleaned_line = self._clean_setlist_ui_line(line).strip()
+            if cleaned_line or not line.strip():
+                lines.append(cleaned_line)
+
+        if sum(bool(numbered_line.match(line)) for line in lines) >= 2:
+            grouped_lines = []
+            started_tracks = False
+            for line in lines:
+                if not line or re.match(
+                    r"^\s*note\s*:",
+                    line,
+                    re.IGNORECASE,
+                ):
+                    continue
+                if numbered_line.match(line):
+                    grouped_lines.append(line)
+                    started_tracks = True
+                elif started_tracks:
+                    grouped_lines[-1] = f"{grouped_lines[-1]} {line}".strip()
+            lines = grouped_lines
+        else:
+            grouped_lines = []
+            for line in lines:
+                if (
+                    line
+                    and re.fullmatch(r"\([^()]+\)", line)
+                    and grouped_lines
+                    and grouped_lines[-1]
+                ):
+                    grouped_lines[-1] = (
+                        f"{grouped_lines[-1]} {line}"
+                    ).strip()
+                else:
+                    grouped_lines.append(line)
+            lines = grouped_lines
+
+        cleaned_text = "\n".join(lines)
+        if text.endswith(("\n", "\r")) and lines:
+            cleaned_text += "\n"
+        return cleaned_text
+
+    def _clean_pasted_tracklist_buffer(self, textview):
+        buffer = textview.get_buffer()
+        start = buffer.get_start_iter()
+        end = buffer.get_end_iter()
+        text = buffer.get_text(start, end, True)
+        cleaned_text = self._clean_setlist_ui_text(text)
+        if cleaned_text != text:
+            buffer.set_text(cleaned_text)
+        start = buffer.get_start_iter()
+        buffer.place_cursor(start)
+        textview.scroll_to_iter(start, 0.0, False, 0.0, 0.0)
+        return False
+
     def _clean_tracklist_title(self, line, timestamp_match=None):
         if timestamp_match:
             line = timestamp_match.group("title")
+        line = self._clean_setlist_ui_line(line)
 
         line = re.sub(
             r"^\s*(?:encore|tracklist|setlist|set\s+\d+)\s*:\s*",
@@ -2450,12 +2527,6 @@ class ConcertSplitterWindow(Gtk.Window):
         )
         line = re.sub(r"\b\d+:\d{2}(?::\d{2})?\b", "", line)
         line = re.sub(
-            r"\s*(?:[-–—|:]\s*)?play video\s*$",
-            "",
-            line,
-            flags=re.IGNORECASE,
-        )
-        line = re.sub(
             r"\s*[\[(]\s*(?:official\s+video|hd|live)\s*[\])]",
             "",
             line,
@@ -2463,16 +2534,7 @@ class ConcertSplitterWindow(Gtk.Window):
         )
         line = re.sub(r"\bsong\s+played\s+from\s+tape\b", "", line, flags=re.IGNORECASE)
         title = re.sub(r"[\s\-–—|:]+$", "", line).strip(" \t-–—|:")
-        if title.casefold() in {
-            "play video",
-            "play",
-            "view more set times",
-            "share setlist",
-            "edit setlist",
-            "setlist",
-        }:
-            return ""
-        return title
+        return self._clean_setlist_ui_line(title).strip()
 
     def _fetch_setlist_fm_page(self, url):
         request = urllib.request.Request(
@@ -2919,7 +2981,17 @@ class ConcertSplitterWindow(Gtk.Window):
                 ):
                     return False
                 if titles:
-                    textview.get_buffer().set_text("\n".join(titles))
+                    buffer = textview.get_buffer()
+                    buffer.set_text("\n".join(titles))
+                    start = buffer.get_start_iter()
+                    buffer.place_cursor(start)
+                    textview.scroll_to_iter(
+                        start,
+                        0.0,
+                        False,
+                        0.0,
+                        0.0,
+                    )
                     status_label.set_text(
                         f"{len(titles)} titre(s) chargé(s) dans la liste."
                     )
@@ -2970,8 +3042,28 @@ class ConcertSplitterWindow(Gtk.Window):
 
         scrolled = Gtk.ScrolledWindow()
         scrolled.set_shadow_type(Gtk.ShadowType.IN)
+        scrolled.set_policy(
+            Gtk.PolicyType.AUTOMATIC,
+            Gtk.PolicyType.AUTOMATIC,
+        )
+        scrolled.set_min_content_height(180)
+        scrolled.set_propagate_natural_height(False)
         box.pack_start(scrolled, True, True, 0)
         textview = Gtk.TextView()
+        textbuffer = textview.get_buffer()
+        paste_state = {"pending": False}
+
+        def on_textview_paste(_view):
+            paste_state["pending"] = True
+
+        def on_textbuffer_paste_done(_buffer, *_args):
+            if not paste_state["pending"]:
+                return
+            paste_state["pending"] = False
+            GLib.idle_add(self._clean_pasted_tracklist_buffer, textview)
+
+        textview.connect("paste-clipboard", on_textview_paste)
+        textbuffer.connect("paste-done", on_textbuffer_paste_done)
         scrolled.add(textview)
         dialog.show_all()
         response = dialog.run()
@@ -2981,6 +3073,7 @@ class ConcertSplitterWindow(Gtk.Window):
         if response == Gtk.ResponseType.OK:
             buf = textview.get_buffer()
             raw = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
+            raw = self._clean_setlist_ui_text(raw)
             timestamp_pattern = re.compile(
                 r"^\s*(?:#\s*\d{1,3}\s*|\d{1,3}\s*[.)-]\s*)?"
                 r"(?:\[(?P<bracketed>\d+:\d{2}(?::\d{2})?)\]"
@@ -4208,7 +4301,17 @@ class ConcertSplitterWindow(Gtk.Window):
 
     def get_duration(self, ffprobe_bin, fp):
         res = subprocess.run([ffprobe_bin, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", fp], capture_output=True, text=True)
-        return float(res.stdout.strip())
+        try:
+            duration = float(res.stdout.strip())
+        except (AttributeError, TypeError, ValueError) as error:
+            raise RuntimeError(
+                "Impossible de lire la durée du fichier multimédia."
+            ) from error
+        if not math.isfinite(duration):
+            raise RuntimeError(
+                "Impossible de lire la durée du fichier multimédia."
+            )
+        return duration
 
     def _find_embedded_streams(self, page_url):
         request = urllib.request.Request(
@@ -4611,6 +4714,17 @@ class ConcertSplitterWindow(Gtk.Window):
                 self._terminate_process_group(self.active_process)
             return
 
+        source_mode = self.source_stack.get_visible_child_name()
+        source_url = self.entry_url.get_text().strip()
+        source_file = self.entry_file.get_text().strip()
+        if (
+            source_mode == "file"
+            and source_file.lower().endswith(".csplit.json")
+            and os.path.isfile(source_file)
+        ):
+            self.open_project_from_path(source_file)
+            return
+
         self.stop_audio_preview()
         self.cancel_requested = False
         self.detected_segments = []
@@ -4629,9 +4743,6 @@ class ConcertSplitterWindow(Gtk.Window):
         self._update_wave_zoom_label()
         self.dragging_edge = None
         self.hover_edge = None
-        source_mode = self.source_stack.get_visible_child_name()
-        source_url = self.entry_url.get_text().strip()
-        source_file = self.entry_file.get_text().strip()
         source_identity = self._source_identity(
             source_mode, source_url, source_file
         )
