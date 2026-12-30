@@ -225,6 +225,7 @@ class ConcertSplitterWindow(Gtk.Window):
         self.undo_stack = []
         self.waveform_peaks = []
         self.last_wave_click_time = None
+        self.hover_snap_time = None
         self.selected_track_idx = -1
         self.wave_zoom = 1.0
         self.wave_offset = 0.0
@@ -1187,6 +1188,48 @@ class ConcertSplitterWindow(Gtk.Window):
             )
             return []
 
+    def _find_nearest_silence_dip(self, target_time, window_sec=2.0):
+        if not self.waveform_peaks or self.total_duration <= 0:
+            return None
+
+        sample_count = len(self.waveform_peaks)
+        half_window = window_sec / max(1.0, self.wave_zoom * 0.5)
+        start_time = max(0.0, target_time - half_window)
+        end_time = min(self.total_duration, target_time + half_window)
+        start_idx = max(0, int(start_time / self.total_duration * sample_count))
+        end_idx = min(
+            sample_count,
+            int(end_time / self.total_duration * sample_count) + 1,
+        )
+        amplitudes = []
+        for sample_idx in range(start_idx, end_idx):
+            point = self.waveform_peaks[sample_idx]
+            if isinstance(point, dict):
+                amplitude = point.get("amplitude", point.get("amp", 0.0))
+            elif isinstance(point, (tuple, list)):
+                amplitude = point[0] if point else 0.0
+            else:
+                amplitude = point
+            try:
+                amplitude = float(amplitude)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(amplitude):
+                amplitudes.append((sample_idx, amplitude))
+
+        if not amplitudes:
+            return None
+        mean_amp = sum(amplitude for _, amplitude in amplitudes) / len(amplitudes)
+        min_idx, min_amp = min(amplitudes, key=lambda sample: sample[1])
+        if mean_amp <= 0 or min_amp >= 0.45 * mean_amp:
+            return None
+
+        dip_time = min_idx / sample_count * self.total_duration
+        for start, end, _, _ in self.detected_segments:
+            if min(abs(dip_time - start), abs(dip_time - end)) < 0.15:
+                return None
+        return dip_time
+
     def on_wave_resized(self, widget, rect):
         if rect.width > 50 and abs(rect.width - self.last_wave_width) > 2:
             self.last_wave_width = rect.width
@@ -1303,6 +1346,21 @@ class ConcertSplitterWindow(Gtk.Window):
                     ctx.close_path()
                     ctx.fill()
 
+            if (
+                self.hover_snap_time is not None
+                and v_start <= self.hover_snap_time <= v_end
+            ):
+                xsnap = time_to_x(self.hover_snap_time)
+                ctx.set_source_rgb(0x62 / 255.0, 0xA0 / 255.0, 0xEA / 255.0)
+                ctx.set_line_width(1.2)
+                ctx.set_dash([2.0, 3.0])
+                ctx.move_to(xsnap, 0)
+                ctx.line_to(xsnap, h)
+                ctx.stroke()
+                ctx.set_dash([])
+                ctx.arc(xsnap, 6, 3.0, 0, 2 * math.pi)
+                ctx.fill()
+
             # Repère fixe du dernier clic sur l'onde sonore (blanc/ambre)
             if self.last_wave_click_time is not None and v_start <= self.last_wave_click_time <= v_end:
                 xc = time_to_x(self.last_wave_click_time)
@@ -1362,22 +1420,29 @@ class ConcertSplitterWindow(Gtk.Window):
         return None
 
     def on_wave_leave(self, widget, event):
+        self.hover_snap_time = None
         if not self.dragging_edge:
             self.hover_edge = None
             win = widget.get_window()
             if win:
                 win.set_cursor(None)
-            self.refresh_waveform_image()
+        self.refresh_waveform_image()
 
     def on_wave_motion(self, widget, event):
         if not self.detected_segments or self.total_duration <= 0:
             return
-        w = widget.get_allocated_width()
+        w = max(1, widget.get_allocated_width())
         win = widget.get_window()
+        alt_pressed = bool(event.state & Gdk.ModifierType.MOD1_MASK)
+        v_start, v_end = self._get_visible_time_range()
 
         if self.dragging_edge and 0 <= self.selected_track_idx < len(self.detected_segments):
-            v_start, v_end = self._get_visible_time_range()
             new_t = max(0.0, min(self.total_duration, v_start + (event.x / w) * (v_end - v_start)))
+            if not alt_pressed:
+                snap_t = self._find_nearest_silence_dip(new_t, window_sec=1.5)
+                if snap_t is not None:
+                    new_t = snap_t
+            self.hover_snap_time = None
             idx = self.selected_track_idx
             s, e, title, enabled = self.detected_segments[idx]
             if self.dragging_edge == "start":
@@ -1400,6 +1465,21 @@ class ConcertSplitterWindow(Gtk.Window):
                 cursor = Gdk.Cursor.new_from_name(Gdk.Display.get_default(), "ew-resize") if edge else None
                 win.set_cursor(cursor)
             self.refresh_waveform_image()
+        hover_time = max(
+            0.0,
+            min(
+                self.total_duration,
+                v_start + (event.x / w) * (v_end - v_start),
+            ),
+        )
+        snap_time = None
+        if self.hover_edge is None and not alt_pressed:
+            snap_time = self._find_nearest_silence_dip(
+                hover_time, window_sec=2.0
+            )
+        if snap_time != self.hover_snap_time:
+            self.hover_snap_time = snap_time
+            self.refresh_waveform_image()
 
     def on_wave_released(self, widget, event):
         if self.dragging_edge:
@@ -1416,9 +1496,22 @@ class ConcertSplitterWindow(Gtk.Window):
         # Double-clic gauche (prioritaire, y compris en mode Zoom)
         if event.button == 1 and event.type == Gdk.EventType._2BUTTON_PRESS:
             self.dragging_edge = None
+            alt_pressed = bool(event.state & Gdk.ModifierType.MOD1_MASK)
+            snap_time = None if alt_pressed else self.hover_snap_time
+            if not alt_pressed and snap_time is None:
+                snap_time = self._find_nearest_silence_dip(
+                    click_time, window_sec=2.0
+                )
             for idx, (s, e, _, _) in enumerate(self.detected_segments):
                 if s + 0.5 < click_time < e - 0.5:
-                    self._split_segment_at_time(idx, click_time)
+                    cut_time = (
+                        snap_time
+                        if not alt_pressed
+                        and snap_time is not None
+                        and s + 0.5 < snap_time < e - 0.5
+                        else click_time
+                    )
+                    self._split_segment_at_time(idx, cut_time)
                     return
             # Double-clic dans une zone vide : créer une nouvelle piste dans cet espace
             gap_start, gap_end, insert_pos = 0.0, self.total_duration, len(self.detected_segments)
@@ -1444,6 +1537,7 @@ class ConcertSplitterWindow(Gtk.Window):
             if edge:
                 self.save_undo_state()
                 self.dragging_edge = edge
+                self.hover_snap_time = None
                 self.refresh_waveform_image()
                 return
 
@@ -3289,6 +3383,7 @@ class ConcertSplitterWindow(Gtk.Window):
         self._last_added_marker = None
         self.undo_stack.clear()
         self.last_wave_click_time = None
+        self.hover_snap_time = None
         self.selected_track_idx = -1
         self.wave_zoom_mode = False
         self.wave_zoom = 1.0
@@ -3973,6 +4068,7 @@ class ConcertSplitterWindow(Gtk.Window):
         self.undo_stack = []
         self.waveform_peaks = []
         self.last_wave_click_time = None
+        self.hover_snap_time = None
         self.selected_track_idx = -1
         self.wave_zoom_mode = False
         self.wave_zoom = 1.0
