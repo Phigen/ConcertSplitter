@@ -1,4 +1,4 @@
-APP_VERSION = "2.8.0"
+APP_VERSION = "3.0.0"
 DIRECT_COPY_FORMAT = "Copie directe (sans perte)"
 EXPORT_FORMATS = ("mp3", "flac", "m4a", "opus", DIRECT_COPY_FORMAT)
 COVER_COMPATIBLE_FORMATS = ("mp3", "m4a", "mp4", "flac")
@@ -215,6 +215,36 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_add_desktop_entry.connect(
             "clicked", self.on_add_desktop_entry_clicked
         )
+
+        self.btn_app_menu = Gtk.MenuButton()
+        self.btn_app_menu.set_relief(Gtk.ReliefStyle.NONE)
+        self.btn_app_menu.set_tooltip_text(
+            "Menu de ConcertSplitter (Ctrl+?)"
+        )
+        self.btn_app_menu.set_image(
+            Gtk.Image.new_from_icon_name(
+                "open-menu-symbolic", Gtk.IconSize.BUTTON
+            )
+        )
+        self.app_menu_popover = Gtk.Popover.new(self.btn_app_menu)
+        self.btn_app_menu.set_popover(self.app_menu_popover)
+        self.app_menu_popover.set_position(Gtk.PositionType.BOTTOM)
+        app_menu_box = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL, spacing=3, margin=6
+        )
+        for label, callback in (
+            ("Raccourcis clavier  Ctrl+?", self.on_show_shortcuts_clicked),
+            ("Dépôt GitHub", self.on_open_repository_clicked),
+            ("À propos de ConcertSplitter", self.on_about_clicked),
+        ):
+            menu_action = Gtk.ModelButton(text=label)
+            menu_action.connect(
+                "clicked", self._run_header_menu_action, callback
+            )
+            app_menu_box.pack_start(menu_action, False, False, 0)
+        self.app_menu_popover.add(app_menu_box)
+        app_menu_box.show_all()
+
         self.set_titlebar(header)
         settings = Gtk.Settings.get_default()
         if settings is not None:
@@ -874,6 +904,7 @@ class ConcertSplitterWindow(Gtk.Window):
             label="Espace : Lecture/Stop • ←/→ : Curseur (±1s, +Shift ±0,1s) "
             "• S : Scinder • Suppr : Supprimer • Ctrl+Z : Annuler • Ctrl+S : Sauver"
             " • T : Transition • M : Marqueur (Ctrl+M : Découper)"
+            " • I/O : Caler début/fin"
         )
         shortcuts_hint.get_style_context().add_class("shortcuts-hint")
         shortcuts_hint.set_xalign(0)
@@ -896,6 +927,13 @@ class ConcertSplitterWindow(Gtk.Window):
         self.liststore.connect("row-changed", self._schedule_autosave)
         self.treeview = Gtk.TreeView(model=self.liststore)
         self.treeview.connect("key-press-event", self.on_tree_key_press)
+        self.treeview.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.treeview.connect("button-press-event", self.on_tree_button_press)
+        self.tree_context_menu = Gtk.Menu()
+        trim_menu_item = Gtk.MenuItem(label="✂ Rogner intros / applaudissements")
+        trim_menu_item.connect("activate", self.on_trim_selected_segments)
+        self.tree_context_menu.append(trim_menu_item)
+        self.tree_context_menu.show_all()
 
         selection = self.treeview.get_selection()
         selection.set_mode(Gtk.SelectionMode.MULTIPLE)
@@ -3973,6 +4011,17 @@ class ConcertSplitterWindow(Gtk.Window):
         self.set_buttons_sensitive(True)
 
     def on_window_key_press(self, widget, event):
+        question_shortcut = event.keyval == Gdk.KEY_question or (
+            event.keyval == Gdk.KEY_slash
+            and bool(event.state & Gdk.ModifierType.SHIFT_MASK)
+        )
+        if (
+            question_shortcut
+            and event.state & Gdk.ModifierType.CONTROL_MASK
+        ):
+            self.on_show_shortcuts_clicked(None)
+            return True
+
         if self._text_editor_has_focus():
             return False
 
@@ -3981,6 +4030,47 @@ class ConcertSplitterWindow(Gtk.Window):
             if len(paths) == 1:
                 self._select_and_edit_title_path(paths[0])
                 return True
+
+        if (
+            event.keyval in (Gdk.KEY_i, Gdk.KEY_I, Gdk.KEY_o, Gdk.KEY_O)
+            and not (
+                event.state
+                & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK)
+            )
+            and 0 <= self.selected_track_idx < len(self.detected_segments)
+        ):
+            idx = self.selected_track_idx
+            start, end, title, enabled = self.detected_segments[idx]
+            position = self._current_marker_position()
+            if position is not None:
+                if event.keyval in (Gdk.KEY_i, Gdk.KEY_I):
+                    previous_end = (
+                        self.detected_segments[idx - 1][1] if idx > 0 else 0.0
+                    )
+                    if previous_end <= position <= end - 1.0:
+                        self.save_undo_state()
+                        self.detected_segments[idx] = (
+                            position, end, title, enabled
+                        )
+                        self.liststore[idx][3] = self.format_time(position)
+                        self.liststore[idx][5] = self.format_time(end - position)
+                        self.refresh_waveform_image()
+                        return True
+                else:
+                    next_start = (
+                        self.detected_segments[idx + 1][0]
+                        if idx + 1 < len(self.detected_segments)
+                        else self.total_duration
+                    )
+                    if start + 1.0 <= position <= next_start:
+                        self.save_undo_state()
+                        self.detected_segments[idx] = (
+                            start, position, title, enabled
+                        )
+                        self.liststore[idx][4] = self.format_time(position)
+                        self.liststore[idx][5] = self.format_time(position - start)
+                        self.refresh_waveform_image()
+                        return True
 
         if (event.state & Gdk.ModifierType.CONTROL_MASK) and event.keyval in (Gdk.KEY_z, Gdk.KEY_Z):
             if self.undo_stack and self.btn_undo.get_sensitive():
@@ -4034,6 +4124,219 @@ class ConcertSplitterWindow(Gtk.Window):
                 return True
         return False
 
+    def _run_header_menu_action(self, _button, callback):
+        self.app_menu_popover.popdown()
+        GLib.idle_add(callback, None)
+
+    def on_show_shortcuts_clicked(self, _button):
+        dialog = Gtk.Dialog(
+            title="Raccourcis clavier",
+            transient_for=self,
+            flags=0,
+        )
+        dialog.add_button("Fermer", Gtk.ResponseType.CLOSE)
+        dialog.set_default_response(Gtk.ResponseType.CLOSE)
+        dialog.set_default_size(580, 500)
+
+        grid = Gtk.Grid(
+            row_spacing=5,
+            column_spacing=14,
+            margin=12,
+        )
+        sections = (
+            (
+                "Lecture et navigation",
+                (
+                    ("Espace", "Lire ou arrêter la lecture depuis le curseur."),
+                    ("← / →", "Déplacer le curseur d’une seconde."),
+                    ("Maj + ← / →", "Déplacer le curseur de 0,1 seconde."),
+                    ("S", "Scinder la piste au curseur de l’onde."),
+                    ("T", "Préécouter la transition de la piste sélectionnée."),
+                ),
+            ),
+            (
+                "Onde sonore et zoom",
+                (
+                    ("Ctrl + molette", "Zoomer sur l’onde sonore."),
+                    ("Maj + molette", "Défiler horizontalement dans l’onde."),
+                    ("Alt (maintenu)", "Désactiver le magnétisme aux creux de silence."),
+                ),
+            ),
+            (
+                "Marqueurs",
+                (
+                    ("M", "Ajouter un marqueur à la position courante."),
+                    ("Maj + M", "Supprimer le dernier marqueur ajouté."),
+                    ("Ctrl + M", "Scinder les pistes aux marqueurs."),
+                ),
+            ),
+            (
+                "Calage des pistes",
+                (
+                    ("I / O", "Caler le début ou la fin de la piste sélectionnée."),
+                ),
+            ),
+            (
+                "Édition du tableau",
+                (
+                    ("F2", "Renommer la piste sélectionnée."),
+                    ("Tab / Maj + Tab", "Valider et passer au titre suivant ou précédent."),
+                    ("Suppr", "Supprimer les pistes sélectionnées."),
+                    ("Ctrl + Z", "Annuler la dernière modification."),
+                    ("Ctrl + S", "Enregistrer le projet."),
+                ),
+            ),
+            (
+                "Application",
+                (
+                    ("Ctrl + ?", "Afficher cette fenêtre de raccourcis."),
+                ),
+            ),
+            (
+                "Galerie de pochettes",
+                (
+                    ("Ctrl + V", "Coller les images copiées dans la galerie de pochettes."),
+                ),
+            ),
+        )
+        row = 0
+        for section, shortcuts in sections:
+            heading = Gtk.Label(label=section, xalign=0)
+            heading.get_style_context().add_class("section-title")
+            grid.attach(heading, 0, row, 2, 1)
+            row += 1
+            for keys, description in shortcuts:
+                key_label = Gtk.Label(label=keys, xalign=1)
+                key_label.set_valign(Gtk.Align.START)
+                description_label = Gtk.Label(
+                    label=description,
+                    xalign=0,
+                    yalign=0,
+                )
+                description_label.set_line_wrap(True)
+                description_label.set_max_width_chars(52)
+                description_label.set_halign(Gtk.Align.START)
+                grid.attach(key_label, 0, row, 1, 1)
+                grid.attach(description_label, 1, row, 1, 1)
+                row += 1
+            row += 1
+
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_policy(
+            Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC
+        )
+        scrolled.set_size_request(520, 410)
+        scrolled.add(grid)
+        dialog.get_content_area().pack_start(scrolled, True, True, 0)
+        dialog.show_all()
+        dialog.run()
+        dialog.destroy()
+
+    def on_open_repository_clicked(self, _button):
+        repository_url = "https://github.com/Phigen/ConcertSplitter"
+        try:
+            opened = Gtk.show_uri_on_window(
+                self, repository_url, Gdk.CURRENT_TIME
+            )
+        except GLib.Error as error:
+            self.show_error(f"Impossible d’ouvrir le dépôt GitHub :\n{error}")
+            return
+        if not opened:
+            self.show_error("Impossible d’ouvrir le dépôt GitHub dans le navigateur.")
+
+    def on_about_clicked(self, _button):
+        dialog = Gtk.Dialog(
+            title="À propos de ConcertSplitter",
+            transient_for=self,
+            modal=True,
+        )
+        dialog.add_button("Fermer", Gtk.ResponseType.CLOSE)
+        dialog.set_default_response(Gtk.ResponseType.CLOSE)
+        dialog.set_default_size(400, 380)
+        dialog.set_size_request(400, -1)
+        dialog.set_resizable(False)
+        dialog.set_position(Gtk.WindowPosition.CENTER_ON_PARENT)
+
+        content = dialog.get_content_area()
+        content.set_spacing(10)
+        content.set_margin_top(18)
+        content.set_margin_bottom(14)
+        content.set_margin_start(18)
+        content.set_margin_end(18)
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        icon_candidates = (
+            os.path.join(base_dir, "concertsplitter.png"),
+            os.path.join(os.environ.get("APPDIR", ""), "concertsplitter.png"),
+            "concertsplitter.png",
+        )
+        logo = None
+        for icon_path in icon_candidates:
+            if not os.path.isfile(icon_path):
+                continue
+            try:
+                logo = GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                    icon_path, 96, 96, True
+                )
+            except (GLib.Error, OSError) as error:
+                logging.debug("Impossible de charger le logo %s : %s", icon_path, error)
+                continue
+            break
+
+        logo_image = (
+            Gtk.Image.new_from_pixbuf(logo)
+            if logo is not None
+            else Gtk.Image.new_from_icon_name(
+                "audio-x-generic", Gtk.IconSize.DIALOG
+            )
+        )
+        logo_image.set_size_request(96, 96)
+        logo_image.set_halign(Gtk.Align.CENTER)
+        if logo is None:
+            logo_image.set_pixel_size(96)
+        content.pack_start(logo_image, False, False, 0)
+
+        title = Gtk.Label()
+        title.set_markup("<span size='large' weight='bold'>ConcertSplitter v3.0.0</span>")
+        title.set_xalign(0.5)
+        title.set_justify(Gtk.Justification.CENTER)
+        content.pack_start(title, False, False, 0)
+
+        description = Gtk.Label(
+            label="Découpez, organisez et exportez les pistes de vos concerts."
+        )
+        description.set_line_wrap(True)
+        description.set_justify(Gtk.Justification.CENTER)
+        description.set_xalign(0.5)
+        content.pack_start(description, False, False, 0)
+
+        repository_link = Gtk.LinkButton.new_with_label(
+            "https://github.com/Phigen/ConcertSplitter", "Dépôt GitHub • Phigen/ConcertSplitter"
+        )
+        repository_link.set_halign(Gtk.Align.CENTER)
+        content.pack_start(repository_link, False, False, 0)
+
+        credits = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL, spacing=3
+        )
+        creator_credit = Gtk.Label()
+        creator_credit.set_markup("<b>Créé par Phigen</b>")
+        creator_credit.set_xalign(0.5)
+        credits.pack_start(creator_credit, False, False, 0)
+        additional_credits = Gtk.Label()
+        additional_credits.set_markup(
+            "<span size='small'>(avec l'assistance de Google Gemini et "
+            "GitHub Copilot) • Licence MIT</span>"
+        )
+        additional_credits.set_xalign(0.5)
+        additional_credits.set_justify(Gtk.Justification.CENTER)
+        additional_credits.set_line_wrap(True)
+        credits.pack_end(additional_credits, False, False, 0)
+        content.pack_end(credits, False, False, 0)
+
+        dialog.show_all()
+        dialog.run()
+        dialog.destroy()
+
     def _text_editor_has_focus(self):
         focused = self.get_focus()
         return isinstance(focused, (Gtk.Entry, Gtk.TextView))
@@ -4056,6 +4359,194 @@ class ConcertSplitterWindow(Gtk.Window):
         ):
             return self.playback_position
         return self.last_wave_click_time
+
+    def on_tree_button_press(self, widget, event):
+        if event.button != 3:
+            return False
+        clicked = widget.get_path_at_pos(int(event.x), int(event.y))
+        if clicked is None:
+            return False
+        path = clicked[0]
+        selection = widget.get_selection()
+        _, selected_paths = selection.get_selected_rows()
+        if not any(
+            selected_path.to_string() == path.to_string()
+            for selected_path in selected_paths
+        ):
+            selection.unselect_all()
+            selection.select_path(path)
+        self.tree_context_menu.popup_at_pointer(event)
+        return True
+
+    @staticmethod
+    def _median_amplitude(values):
+        ordered = sorted(values)
+        middle = len(ordered) // 2
+        if len(ordered) % 2:
+            return ordered[middle]
+        return (ordered[middle - 1] + ordered[middle]) / 2.0
+
+    def _detect_waveform_transition(self, start, end, from_start, max_offset):
+        if not self.waveform_peaks or self.total_duration <= 0:
+            return None
+
+        sample_count = len(self.waveform_peaks)
+        seconds_per_sample = self.total_duration / sample_count
+        if seconds_per_sample > 1.0:
+            return None
+        start_idx = max(0, int(start / self.total_duration * sample_count))
+        end_idx = min(
+            sample_count,
+            int(end / self.total_duration * sample_count) + 1,
+        )
+        amplitudes = []
+        for sample_idx in range(start_idx, end_idx):
+            point = self.waveform_peaks[sample_idx]
+            if isinstance(point, dict):
+                amplitude = point.get("amplitude", point.get("amp", 0.0))
+            elif isinstance(point, (tuple, list)):
+                amplitude = point[0] if point else 0.0
+            else:
+                amplitude = point
+            try:
+                amplitude = abs(float(amplitude))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(amplitude):
+                amplitudes.append(amplitude)
+
+        if from_start:
+            amplitudes = amplitudes[: int(45.0 / seconds_per_sample) + 1]
+        else:
+            amplitudes = list(reversed(amplitudes))
+            amplitudes = amplitudes[: int(45.0 / seconds_per_sample) + 1]
+        if not amplitudes:
+            return None
+
+        window_size = max(1, int(round(2.0 / seconds_per_sample)))
+        step_size = max(1, int(round(0.5 / seconds_per_sample)))
+        last_candidate = min(
+            len(amplitudes) - 2 * window_size,
+            int(max_offset / seconds_per_sample),
+        )
+        for candidate in range(window_size, last_candidate + 1, step_size):
+            before = self._median_amplitude(
+                amplitudes[candidate - window_size:candidate]
+            )
+            after = self._median_amplitude(
+                amplitudes[candidate:candidate + window_size]
+            )
+            confirmation = self._median_amplitude(
+                amplitudes[candidate + window_size:candidate + 2 * window_size]
+            )
+            contrast = abs(after - before)
+            if (
+                contrast >= 0.08
+                and max(before, after) / max(min(before, after), 0.01) >= 1.8
+                and abs(confirmation - before) >= contrast * 0.5
+                and abs(confirmation - after) <= contrast * 0.75
+            ):
+                fine_window = max(
+                    1, int(round(0.5 / seconds_per_sample))
+                )
+                fine_start = max(1, candidate - step_size)
+                fine_end = min(
+                    len(amplitudes) - fine_window,
+                    candidate + 2 * step_size,
+                    int(max_offset / seconds_per_sample),
+                )
+                refined_candidate = candidate
+                strongest_fine_contrast = 0.0
+                for boundary in range(fine_start, fine_end + 1):
+                    fine_before = self._median_amplitude(
+                        amplitudes[boundary - fine_window:boundary]
+                    )
+                    fine_after = self._median_amplitude(
+                        amplitudes[boundary:boundary + fine_window]
+                    )
+                    fine_contrast = abs(fine_after - fine_before)
+                    if (
+                        fine_contrast >= 0.08
+                        and max(fine_before, fine_after)
+                        / max(min(fine_before, fine_after), 0.01) >= 1.8
+                        and fine_contrast > strongest_fine_contrast
+                    ):
+                        refined_candidate = boundary
+                        strongest_fine_contrast = fine_contrast
+                refined_offset = (
+                    refined_candidate + fine_window / 2.0
+                ) * seconds_per_sample
+                return min(max_offset, refined_offset)
+        return None
+
+    def on_trim_selected_segments(self, _menu_item):
+        _, paths = self.treeview.get_selection().get_selected_rows()
+        indices = sorted(
+            int(path.to_string())
+            for path in paths
+            if 0 <= int(path.to_string()) < len(self.detected_segments)
+        )
+        if not indices:
+            return
+
+        minimum_duration = 2.0
+        respiration = 0.3
+        updates = {}
+        trimmed_edges = 0
+        for idx in indices:
+            start, end, title, enabled = self.detected_segments[idx]
+            duration = end - start
+            if duration < 10.0 or not self.waveform_peaks:
+                continue
+
+            start_offset = self._detect_waveform_transition(
+                start,
+                end,
+                True,
+                min(45.0, duration - minimum_duration + respiration),
+            )
+            new_start = (
+                start + max(0.0, start_offset - respiration)
+                if start_offset is not None
+                else start
+            )
+            remaining_duration = end - new_start
+            end_offset = self._detect_waveform_transition(
+                new_start,
+                end,
+                False,
+                min(
+                    45.0,
+                    remaining_duration - minimum_duration + respiration,
+                ),
+            )
+            new_end = (
+                end - max(0.0, end_offset - respiration)
+                if end_offset is not None
+                else end
+            )
+            if new_end - new_start < minimum_duration:
+                continue
+            if new_start != start or new_end != end:
+                updates[idx] = (new_start, new_end, title, enabled)
+                trimmed_edges += int(new_start != start) + int(new_end != end)
+
+        if updates:
+            self.save_undo_state()
+            for idx, (start, end, title, enabled) in updates.items():
+                self.detected_segments[idx] = (start, end, title, enabled)
+                self.liststore[idx][3] = self.format_time(start)
+                self.liststore[idx][4] = self.format_time(end)
+                self.liststore[idx][5] = self.format_time(end - start)
+            self.refresh_waveform_image()
+            self._show_temporary_status(
+                f"Rognage terminé : {len(updates)} piste(s), "
+                f"{trimmed_edges} bord(s) ajusté(s)."
+            )
+        else:
+            self._show_temporary_status(
+                "Aucune transition nette détectée ; pistes inchangées."
+            )
 
     def _show_temporary_status(self, message):
         previous_status = self.lbl_status.get_text()
@@ -4843,13 +5334,17 @@ class ConcertSplitterWindow(Gtk.Window):
             )
         )
 
-        if self.btn_add_desktop_entry.get_parent() is self.header_bar:
-            self.header_bar.remove(self.btn_add_desktop_entry)
-        if window_buttons_on_right:
-            self.header_bar.pack_start(self.btn_add_desktop_entry)
-        else:
-            self.header_bar.pack_end(self.btn_add_desktop_entry)
+        for button in (self.btn_add_desktop_entry, self.btn_app_menu):
+            if button.get_parent() is self.header_bar:
+                self.header_bar.remove(button)
+            if window_buttons_on_right:
+                self.header_bar.pack_start(self.btn_add_desktop_entry)
+                self.header_bar.pack_end(self.btn_app_menu)
+            else:
+                self.header_bar.pack_end(self.btn_add_desktop_entry)
+                self.header_bar.pack_start(self.btn_app_menu)
         self.btn_add_desktop_entry.show()
+        self.btn_app_menu.show()
 
     def _on_decoration_layout_changed(self, _settings, _property):
         self._position_desktop_button()
