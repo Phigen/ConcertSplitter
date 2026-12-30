@@ -140,6 +140,8 @@ class ConcertSplitterWindow(Gtk.Window):
         self.last_output_folder = None
         self.total_duration = 0.0
         self.detected_segments = []
+        self.markers = []
+        self._last_added_marker = None
         self.undo_stack = []
         self.waveform_peaks = []
         self.last_wave_click_time = None
@@ -162,6 +164,7 @@ class ConcertSplitterWindow(Gtk.Window):
         self.preview_lock = threading.Lock()
         self.preview_generation = 0
         self.pulse_timer_id = None
+        self._status_message_generation = 0
 
         self.build_ui()
 
@@ -194,6 +197,7 @@ class ConcertSplitterWindow(Gtk.Window):
                 {"start": start, "end": end, "title": title, "enabled": enabled}
                 for start, end, title, enabled in self.detected_segments
             ],
+            "markers": list(self.markers),
         }
 
     def _add_cover_data(self, project):
@@ -705,7 +709,7 @@ class ConcertSplitterWindow(Gtk.Window):
         shortcuts_hint = Gtk.Label(
             label="Espace : Lecture/Stop • ←/→ : Curseur (±1s, +Shift ±0,1s) "
             "• S : Scinder • Suppr : Supprimer • Ctrl+Z : Annuler • Ctrl+S : Sauver"
-            " • T : Transition"
+            " • T : Transition • M : Marqueur (Ctrl+M : Découper)"
         )
         shortcuts_hint.get_style_context().add_class("shortcuts-hint")
         shortcuts_hint.set_xalign(0)
@@ -1003,6 +1007,23 @@ class ConcertSplitterWindow(Gtk.Window):
                         ctx.move_to(xe, 0)
                         ctx.line_to(xe, h)
                         ctx.stroke()
+
+            # Marqueurs verts pointillés, avec un fanion distinct des repères de pistes.
+            ctx.set_source_rgb(46 / 255.0, 194 / 255.0, 126 / 255.0)
+            for marker in self.markers:
+                if v_start <= marker <= v_end:
+                    xm = time_to_x(marker)
+                    ctx.set_line_width(1.5)
+                    ctx.set_dash([1.5, 2.5])
+                    ctx.move_to(xm, 8)
+                    ctx.line_to(xm, h)
+                    ctx.stroke()
+                    ctx.set_dash([])
+                    ctx.move_to(xm - 4, 0)
+                    ctx.line_to(xm + 4, 0)
+                    ctx.line_to(xm, 7)
+                    ctx.close_path()
+                    ctx.fill()
 
             # Repère fixe du dernier clic sur l'onde sonore (blanc/ambre)
             if self.last_wave_click_time is not None and v_start <= self.last_wave_click_time <= v_end:
@@ -2145,7 +2166,9 @@ class ConcertSplitterWindow(Gtk.Window):
             self.refresh_waveform_image()
 
     def save_undo_state(self):
-        self.undo_stack.append(list(self.detected_segments))
+        self.undo_stack.append(
+            (list(self.detected_segments), list(self.markers), self._last_added_marker)
+        )
         if len(self.undo_stack) > 30:
             self.undo_stack.pop(0)
         if hasattr(self, "btn_undo"):
@@ -2196,7 +2219,10 @@ class ConcertSplitterWindow(Gtk.Window):
     def on_undo_clicked(self, widget):
         if not self.undo_stack:
             return
-        self.detected_segments = self.undo_stack.pop()
+        previous_segments, previous_markers, previous_last_added = self.undo_stack.pop()
+        self.detected_segments = previous_segments
+        self.markers = previous_markers
+        self._last_added_marker = previous_last_added
         self.selected_track_idx = -1
         self._populate_tree(self.detected_segments, self.total_duration)
         self.set_buttons_sensitive(True)
@@ -2211,6 +2237,16 @@ class ConcertSplitterWindow(Gtk.Window):
                 return True
         if (event.state & Gdk.ModifierType.CONTROL_MASK) and event.keyval in (Gdk.KEY_s, Gdk.KEY_S):
             self.on_save_project_clicked(None)
+            return True
+
+        if event.keyval in (Gdk.KEY_m, Gdk.KEY_M):
+            if event.state & Gdk.ModifierType.CONTROL_MASK:
+                self._split_at_markers()
+                return True
+            if event.state & Gdk.ModifierType.SHIFT_MASK:
+                self._remove_marker()
+                return True
+            self._add_marker()
             return True
 
         if event.keyval in (Gdk.KEY_t, Gdk.KEY_T):
@@ -2250,6 +2286,140 @@ class ConcertSplitterWindow(Gtk.Window):
     def _text_editor_has_focus(self):
         focused = self.get_focus()
         return isinstance(focused, (Gtk.Entry, Gtk.TextView))
+
+    def _normalize_markers(self, markers, duration=None):
+        normalized = []
+        for marker in sorted(markers):
+            marker = float(marker)
+            if duration is not None and marker > duration:
+                continue
+            if not normalized or marker - normalized[-1] > 0.2:
+                normalized.append(marker)
+        return normalized
+
+    def _current_marker_position(self):
+        if (
+            self._preview_is_running()
+            and self.active_preview_mode == "cursor"
+            and self.playback_position is not None
+        ):
+            return self.playback_position
+        return self.last_wave_click_time
+
+    def _show_temporary_status(self, message):
+        previous_status = self.lbl_status.get_text()
+        self._status_message_generation += 1
+        generation = self._status_message_generation
+        self.lbl_status.set_text(message)
+        GLib.timeout_add(
+            2200,
+            self._clear_temporary_status,
+            generation,
+            message,
+            previous_status,
+        )
+
+    def _clear_temporary_status(self, generation, message, previous_status):
+        if (
+            generation == self._status_message_generation
+            and self.lbl_status.get_text() == message
+        ):
+            self.lbl_status.set_text(previous_status)
+        return False
+
+    def _add_marker(self):
+        position = self._current_marker_position()
+        if position is None or self.total_duration <= 0:
+            return
+        position = max(0.0, min(self.total_duration, position))
+        nearby_marker = next(
+            (marker for marker in self.markers if abs(marker - position) <= 0.2),
+            None,
+        )
+        if nearby_marker is None:
+            self.markers = self._normalize_markers([*self.markers, position])
+            nearby_marker = min(self.markers, key=lambda marker: abs(marker - position))
+        self._last_added_marker = nearby_marker
+        self.refresh_waveform_image()
+        self._schedule_autosave()
+        count = len(self.markers)
+        position_seconds = int(round(position))
+        self._show_temporary_status(
+            f"Marqueur ajouté à "
+            f"{position_seconds // 60:02d}:{position_seconds % 60:02d} — "
+            f"{count} marqueur{'s' if count != 1 else ''}"
+        )
+
+    def _remove_marker(self):
+        if not self.markers:
+            return
+        position = self._current_marker_position()
+        closest = (
+            min(self.markers, key=lambda marker: abs(marker - position))
+            if position is not None
+            else None
+        )
+        if closest is not None and abs(closest - position) < 3.0:
+            marker_to_remove = closest
+        elif self._last_added_marker in self.markers:
+            marker_to_remove = self._last_added_marker
+        else:
+            marker_to_remove = self.markers[-1]
+        self.markers.remove(marker_to_remove)
+        if self._last_added_marker == marker_to_remove:
+            self._last_added_marker = self.markers[-1] if self.markers else None
+        self.refresh_waveform_image()
+        self._schedule_autosave()
+
+    def _split_at_markers(self):
+        if not self.markers or self.total_duration <= 0:
+            return
+
+        markers = self._normalize_markers(self.markers, self.total_duration)
+        if self.detected_segments:
+            split_segments = []
+            for start, end, title, enabled in self.detected_segments:
+                cuts = [marker for marker in markers if start < marker < end]
+                if not cuts:
+                    split_segments.append((start, end, title, enabled))
+                    continue
+                clean_title = re.sub(r"^\d+\s*-\s*", "", title).strip()
+                clean_title = re.sub(
+                    r"(?:\s*\(Partie\s*\d+\))+", "", clean_title
+                ).strip()
+                boundaries = [start, *cuts, end]
+                for part_index, (part_start, part_end) in enumerate(
+                    zip(boundaries, boundaries[1:]), 1
+                ):
+                    if re.match(r"^Piste\s*\d+$", clean_title, re.IGNORECASE):
+                        part_title = f"Piste {len(split_segments) + 1:02d}"
+                    else:
+                        part_title = (
+                            f"{len(split_segments) + 1:02d} - {clean_title} "
+                            f"(Partie {part_index})"
+                        )
+                    split_segments.append(
+                        (part_start, part_end, part_title, enabled)
+                    )
+            updated_segments = self._renumber_segments(split_segments)
+        else:
+            cuts = [marker for marker in markers if 0.0 < marker < self.total_duration]
+            boundaries = [0.0, *cuts, self.total_duration]
+            updated_segments = [
+                (start, end, f"Piste {index:02d}", True)
+                for index, (start, end) in enumerate(
+                    zip(boundaries, boundaries[1:]), 1
+                )
+                if end > start
+            ]
+
+        self.save_undo_state()
+        self.detected_segments = updated_segments
+        self.markers = []
+        self._last_added_marker = None
+        self.selected_track_idx = -1
+        self._populate_tree(self.detected_segments, self.total_duration)
+        self.set_buttons_sensitive(True)
 
     def _move_wave_cursor(self, delta):
         if self.last_wave_click_time is None:
@@ -2634,6 +2804,24 @@ class ConcertSplitterWindow(Gtk.Window):
                 raise ValueError(f"Les données de la piste {index} sont invalides.")
             segments.append((float(start), float(end), title, enabled))
 
+        raw_markers = project.get("markers", [])
+        if not isinstance(raw_markers, list):
+            raise ValueError("La liste des marqueurs du projet est invalide.")
+        markers = []
+        for index, marker in enumerate(raw_markers, 1):
+            if (
+                isinstance(marker, bool)
+                or not isinstance(marker, (int, float))
+            ):
+                raise ValueError(f"Le marqueur {index} est invalide.")
+            try:
+                marker = float(marker)
+            except (OverflowError, ValueError):
+                raise ValueError(f"Le marqueur {index} est invalide.") from None
+            if not math.isfinite(marker) or marker < 0:
+                raise ValueError(f"Le marqueur {index} est invalide.")
+            markers.append(marker)
+
         return {
             "source_file": source_file,
             "source_mode": source_mode,
@@ -2643,6 +2831,7 @@ class ConcertSplitterWindow(Gtk.Window):
             "cover_path": cover_path,
             "cover_bytes": cover_bytes,
             "segments": segments,
+            "markers": self._normalize_markers(markers),
         }
 
     def _load_project_data(self, project):
@@ -2678,6 +2867,9 @@ class ConcertSplitterWindow(Gtk.Window):
                     end = duration
                 adjusted_segments.append((start, end, title, enabled))
             project["segments"] = adjusted_segments
+            project["markers"] = self._normalize_markers(
+                project["markers"], duration
+            )
             if project["cover_bytes"] is not None:
                 restored_cover_path = os.path.join(self.temp_dir, "cover_restored.jpg")
                 with open(restored_cover_path, "wb") as cover_file:
@@ -2740,6 +2932,8 @@ class ConcertSplitterWindow(Gtk.Window):
         self.total_duration = duration
         self.waveform_peaks = waveform_peaks
         self.detected_segments = list(project["segments"])
+        self.markers = list(project["markers"])
+        self._last_added_marker = None
         self.undo_stack.clear()
         self.last_wave_click_time = None
         self.selected_track_idx = -1
@@ -2991,6 +3185,8 @@ class ConcertSplitterWindow(Gtk.Window):
         self.stop_audio_preview()
         self.cancel_requested = False
         self.detected_segments = []
+        self.markers = []
+        self._last_added_marker = None
         self.undo_stack = []
         self.waveform_peaks = []
         self.last_wave_click_time = None
