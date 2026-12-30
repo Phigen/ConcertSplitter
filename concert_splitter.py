@@ -1,7 +1,17 @@
-APP_VERSION = "2.6.0"
+APP_VERSION = "2.7.0"
 DIRECT_COPY_FORMAT = "Copie directe (sans perte)"
 EXPORT_FORMATS = ("mp3", "flac", "m4a", "opus", DIRECT_COPY_FORMAT)
 COVER_COMPATIBLE_FORMATS = ("mp3", "m4a", "mp4", "flac")
+MASTERING_PRESETS = (
+    "Mastering : Original",
+    "Mastering : Clarté Live",
+    "Mastering : Dynamique Radio",
+)
+MASTERING_PRESET_FILTERS = {
+    MASTERING_PRESETS[0]: None,
+    MASTERING_PRESETS[1]: "highpass=f=90,equalizer=f=250:t=q:w=1.2:g=-2.5,treble=g=3.8:f=3500",
+    MASTERING_PRESETS[2]: "highpass=f=65,bass=g=2.8:f=95,acompressor=threshold=-19dB:ratio=3:attack=15:release=180:makeup=2.5,alimiter=limit=0.95",
+}
 
 import array
 import base64
@@ -263,6 +273,7 @@ class ConcertSplitterWindow(Gtk.Window):
                 "export_format": self.combo_fmt.get_active_text(),
                 "fade": self.chk_fade.get_active(),
                 "normalize": self.chk_norm.get_active(),
+                "mastering_preset": self.combo_mastering.get_active_text(),
             },
             "cover_path": self.current_cover_path,
             "segments": [
@@ -907,8 +918,57 @@ class ConcertSplitterWindow(Gtk.Window):
         self.chk_norm = Gtk.CheckButton(label="Normaliser le volume (EBU R128)")
         self.chk_norm.set_tooltip_text("Désactivé en copie directe, qui ne ré-encode pas l'audio.")
         self.chk_norm.set_active(False)
-        self.chk_norm.connect("toggled", self._schedule_autosave)
+        self.chk_norm.connect("toggled", self._on_preview_normalize_toggled)
         box_audio_fx.pack_start(self.chk_norm, False, False, 0)
+
+        mastering_controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        mastering_controls.set_spacing(4)
+        box_audio_fx.pack_start(mastering_controls, False, False, 0)
+
+        self.combo_mastering = Gtk.ComboBoxText()
+        for preset in MASTERING_PRESETS:
+            self.combo_mastering.append_text(preset)
+        self.combo_mastering.set_active(0)
+        self.combo_mastering.set_size_request(174, -1)
+        self.combo_mastering.set_tooltip_text(
+            "Préréglage de traitement audio appliqué lors de l'extraction"
+        )
+        self.combo_mastering.connect("changed", self._on_mastering_preset_changed)
+        mastering_controls.pack_start(self.combo_mastering, False, False, 0)
+
+        self.btn_mastering_help = Gtk.MenuButton(label="?")
+        self.btn_mastering_help.set_relief(Gtk.ReliefStyle.NONE)
+        self.btn_mastering_help.set_size_request(24, -1)
+        self.btn_mastering_help.set_tooltip_text(
+            "Comprendre les effets de mastering audio"
+        )
+        mastering_help_popover = Gtk.Popover.new(self.btn_mastering_help)
+        mastering_help_popover.set_position(Gtk.PositionType.TOP)
+        mastering_help_label = Gtk.Label()
+        mastering_help_label.set_markup(
+            "<b>Original</b>\n"
+            "Aucun traitement audio, conserve le flux tel quel.\n\n"
+            "<b>Clarté Live</b>\n"
+            "Nettoie le grondement grave de salle (90 Hz), atténue le voile sourd "
+            "des bas-médiums et met en valeur les voix et instruments.\n"
+            "Idéal pour les enregistrements live un peu étouffés.\n\n"
+            "<b>Dynamique Radio</b>\n"
+            "Apporte de la rondeur dans les basses, homogénéise le volume et "
+            "protège contre la saturation.\n"
+            "Idéal pour l'écoute nomade ou en lecture aléatoire.\n\n"
+            "La pré-écoute (<b>Espace / ▶ Lecture</b>) applique l'effet en temps réel."
+        )
+        mastering_help_label.set_line_wrap(True)
+        mastering_help_label.set_max_width_chars(48)
+        mastering_help_label.set_xalign(0)
+        mastering_help_label.set_margin_start(12)
+        mastering_help_label.set_margin_end(12)
+        mastering_help_label.set_margin_top(10)
+        mastering_help_label.set_margin_bottom(10)
+        mastering_help_popover.add(mastering_help_label)
+        mastering_help_label.show()
+        self.btn_mastering_help.set_popover(mastering_help_popover)
+        mastering_controls.pack_start(self.btn_mastering_help, False, False, 0)
 
         self.lbl_status = Gtk.Label(label="Prêt", xalign=0)
         self.lbl_status.set_ellipsize(Pango.EllipsizeMode.END)
@@ -964,6 +1024,32 @@ class ConcertSplitterWindow(Gtk.Window):
         copy_mode = combo.get_active_text() == DIRECT_COPY_FORMAT
         self.chk_fade.set_sensitive(not copy_mode)
         self.chk_norm.set_sensitive(not copy_mode)
+
+    def _get_preview_af_filter(self):
+        preset = self.combo_mastering.get_active_text()
+        filters = []
+        mastering_filter = MASTERING_PRESET_FILTERS.get(preset)
+        if mastering_filter:
+            filters.append(mastering_filter)
+        if self.chk_norm.get_active():
+            filters.append("loudnorm=I=-16:TP=-1.5:LRA=11")
+        return ",".join(filters)
+
+    def _on_mastering_preset_changed(self, combo):
+        self._schedule_autosave(combo)
+        self._restart_continuous_preview_if_running()
+
+    def _on_preview_normalize_toggled(self, checkbox):
+        self._schedule_autosave(checkbox)
+        self._restart_continuous_preview_if_running()
+
+    def _restart_continuous_preview_if_running(self):
+        if (
+            self.active_preview_mode == "cursor"
+            and self._preview_is_running()
+        ):
+            self.stop_audio_preview(reset_controls=False)
+            self.on_preview_audio_clicked(None, mode="cursor")
 
     def _get_visible_time_range(self):
         if self.total_duration <= 0:
@@ -1649,14 +1735,27 @@ class ConcertSplitterWindow(Gtk.Window):
             self.btn_preview_audio.set_label("⏹ Stop")
         else:
             self.btn_preview_end.set_label("⏹ Stop")
+        preview_filter = self._get_preview_af_filter()
         threading.Thread(
             target=self._run_audio_preview,
-            args=(play_start, duration, generation, mode == "cursor"),
+            args=(
+                play_start,
+                duration,
+                generation,
+                mode == "cursor",
+                preview_filter,
+            ),
             daemon=True,
         ).start()
 
     def _start_streaming_preview_segment(
-        self, start, duration, generation, ffmpeg_bin, track_position=False
+        self,
+        start,
+        duration,
+        generation,
+        ffmpeg_bin,
+        track_position=False,
+        preview_filter="",
     ):
         ffmpeg_path = shutil.which(ffmpeg_bin) or ffmpeg_bin
         ffplay_name = "ffplay.exe" if platform.system() == "Windows" else "ffplay"
@@ -1671,19 +1770,22 @@ class ConcertSplitterWindow(Gtk.Window):
 
             ffmpeg_process = None
             if ffplay_available:
+                ffplay_cmd = [
+                    ffplay_path,
+                    "-nodisp",
+                    "-autoexit",
+                    "-loglevel",
+                    "error",
+                    "-ss",
+                    str(start),
+                    "-t",
+                    str(duration),
+                ]
+                if preview_filter:
+                    ffplay_cmd.extend(["-af", preview_filter])
+                ffplay_cmd.append(self.current_target_file)
                 player_process = subprocess.Popen(
-                    [
-                        ffplay_path,
-                        "-nodisp",
-                        "-autoexit",
-                        "-loglevel",
-                        "error",
-                        "-ss",
-                        str(start),
-                        "-t",
-                        str(duration),
-                        self.current_target_file,
-                    ],
+                    ffplay_cmd,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     start_new_session=(platform.system() != "Windows"),
@@ -1706,26 +1808,23 @@ class ConcertSplitterWindow(Gtk.Window):
                         "Aucun lecteur audio CLI (ffplay, paplay ou aplay) détecté."
                     )
 
+                ffmpeg_cmd = [
+                    ffmpeg_bin,
+                    "-v",
+                    "error",
+                    "-ss",
+                    str(start),
+                    "-i",
+                    self.current_target_file,
+                    "-t",
+                    str(duration),
+                    "-vn",
+                ]
+                if preview_filter:
+                    ffmpeg_cmd.extend(["-af", preview_filter])
+                ffmpeg_cmd.extend(["-ac", "2", "-ar", "44100", "-f", "wav", "-"])
                 ffmpeg_process = subprocess.Popen(
-                    [
-                        ffmpeg_bin,
-                        "-v",
-                        "error",
-                        "-ss",
-                        str(start),
-                        "-i",
-                        self.current_target_file,
-                        "-t",
-                        str(duration),
-                        "-vn",
-                        "-ac",
-                        "2",
-                        "-ar",
-                        "44100",
-                        "-f",
-                        "wav",
-                        "-",
-                    ],
+                    ffmpeg_cmd,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     start_new_session=(platform.system() != "Windows"),
@@ -1790,13 +1889,16 @@ class ConcertSplitterWindow(Gtk.Window):
 
         self.stop_audio_preview(reset_controls=False)
         generation = self._begin_audio_preview("transition")
+        preview_filter = self._get_preview_af_filter()
         threading.Thread(
             target=self._run_transition_audio_preview,
-            args=(preview_segments, generation),
+            args=(preview_segments, generation, preview_filter),
             daemon=True,
         ).start()
 
-    def _run_transition_audio_preview(self, segments, generation):
+    def _run_transition_audio_preview(
+        self, segments, generation, preview_filter=""
+    ):
         try:
             ffmpeg_bin, _ = self.ensure_ffmpeg()
             for start, duration in segments:
@@ -1804,7 +1906,11 @@ class ConcertSplitterWindow(Gtk.Window):
                     if generation != self.preview_generation:
                         return
                 player_process, ffmpeg_process, _ = self._start_streaming_preview_segment(
-                    start, duration, generation, ffmpeg_bin
+                    start,
+                    duration,
+                    generation,
+                    ffmpeg_bin,
+                    preview_filter=preview_filter,
                 )
                 if player_process is None:
                     return
@@ -1833,13 +1939,20 @@ class ConcertSplitterWindow(Gtk.Window):
         finally:
             self.stop_audio_preview(generation)
 
-    def _run_audio_preview(self, start, duration, generation, continuous=False):
+    def _run_audio_preview(
+        self, start, duration, generation, continuous=False, preview_filter=""
+    ):
         try:
             ffmpeg_bin, _ = self.ensure_ffmpeg()
             ffmpeg_process = None
             if continuous:
                 player_process, ffmpeg_process, t0 = self._start_streaming_preview_segment(
-                    start, duration, generation, ffmpeg_bin, track_position=True
+                    start,
+                    duration,
+                    generation,
+                    ffmpeg_bin,
+                    track_position=True,
+                    preview_filter=preview_filter,
                 )
                 if player_process is None:
                     return
@@ -1859,25 +1972,24 @@ class ConcertSplitterWindow(Gtk.Window):
                 with self.preview_lock:
                     if generation != self.preview_generation:
                         return
+                    ffmpeg_cmd = [
+                        ffmpeg_bin,
+                        "-y",
+                        "-v",
+                        "error",
+                        "-ss",
+                        str(start),
+                        "-t",
+                        str(duration),
+                        "-i",
+                        self.current_target_file,
+                        "-vn",
+                    ]
+                    if preview_filter:
+                        ffmpeg_cmd.extend(["-af", preview_filter])
+                    ffmpeg_cmd.extend(["-ac", "2", "-ar", "44100", tmp_wav])
                     ffmpeg_process = subprocess.Popen(
-                        [
-                            ffmpeg_bin,
-                            "-y",
-                            "-v",
-                            "error",
-                            "-ss",
-                            str(start),
-                            "-t",
-                            str(duration),
-                            "-i",
-                            self.current_target_file,
-                            "-vn",
-                            "-ac",
-                            "2",
-                            "-ar",
-                            "44100",
-                            tmp_wav,
-                        ],
+                        ffmpeg_cmd,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                         start_new_session=(platform.system() != "Windows"),
@@ -2090,9 +2202,10 @@ class ConcertSplitterWindow(Gtk.Window):
             p_start = max(start, cut_val - dur) if mode == "before" else cut_val
             if dur > 0.2:
                 generation = self.stop_audio_preview()
+                preview_filter = self._get_preview_af_filter()
                 threading.Thread(
                     target=self._run_audio_preview,
-                    args=(p_start, dur, generation),
+                    args=(p_start, dur, generation, False, preview_filter),
                     daemon=True,
                 ).start()
 
@@ -2971,6 +3084,12 @@ class ConcertSplitterWindow(Gtk.Window):
         for field in ("fade", "normalize"):
             if type(metadata.get(field)) is not bool:
                 raise ValueError(f"L'option « {field} » doit être booléenne.")
+        mastering_preset = metadata.get("mastering_preset", MASTERING_PRESETS[0])
+        if mastering_preset not in MASTERING_PRESETS:
+            raise ValueError(
+                f"Préréglage de mastering non pris en charge : {mastering_preset!r}."
+            )
+        metadata["mastering_preset"] = mastering_preset
 
         cover_path = project.get("cover_path")
         if cover_path is not None:
@@ -3141,6 +3260,9 @@ class ConcertSplitterWindow(Gtk.Window):
         self.combo_fmt.set_active(EXPORT_FORMATS.index(metadata["export_format"]))
         self.chk_fade.set_active(metadata["fade"])
         self.chk_norm.set_active(metadata["normalize"])
+        self.combo_mastering.set_active(
+            MASTERING_PRESETS.index(metadata["mastering_preset"])
+        )
         cover_path = project.get("restored_cover_path")
         if not (cover_path and os.path.isfile(cover_path)):
             cover_path = project["cover_path"]
@@ -4042,6 +4164,7 @@ class ConcertSplitterWindow(Gtk.Window):
             "output_dir": self.entry_out.get_text(),
             "fade": self.chk_fade.get_active(),
             "normalize": self.chk_norm.get_active(),
+            "mastering_preset": self.combo_mastering.get_active_text(),
         }
         self.set_buttons_sensitive(False)
         threading.Thread(
@@ -4063,6 +4186,13 @@ class ConcertSplitterWindow(Gtk.Window):
             fmt = extraction_settings["format"]
             if fmt not in EXPORT_FORMATS:
                 raise ValueError(f"Format d'export invalide : {fmt!r}.")
+            mastering_preset = extraction_settings.get(
+                "mastering_preset", MASTERING_PRESETS[0]
+            )
+            if mastering_preset not in MASTERING_PRESET_FILTERS:
+                raise ValueError(
+                    f"Préréglage de mastering non pris en charge : {mastering_preset!r}."
+                )
             copy_mode = fmt == DIRECT_COPY_FORMAT
             source_file = extraction_settings["source_file"]
             cover_path = extraction_settings["cover_path"]
@@ -4111,6 +4241,9 @@ class ConcertSplitterWindow(Gtk.Window):
                 self.set_progress((i - 1) / tot, f"Extraction ({i}/{tot}) : {title}.{output_ext}", False)
                 af = []
                 if not copy_mode:
+                    mastering_filter = MASTERING_PRESET_FILTERS[mastering_preset]
+                    if mastering_filter:
+                        af.append(mastering_filter)
                     if extraction_settings["normalize"]:
                         af.append("loudnorm=I=-16:TP=-1.5:LRA=11")
                     if extraction_settings["fade"] and (e - s) > 2.0:

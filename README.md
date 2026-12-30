@@ -1,17 +1,22 @@
 <div align="center">
   <img src="concertsplitter.png" alt="Logo ConcertSplitter" width="96" height="96">
-  <h1>🎵 ConcertSplitter v2.6.0</h1>
+  <h1>🎵 ConcertSplitter v2.7.0</h1>
   <p>Application de bureau Linux (GTK 3) au design moderne avec onde sonore interactive pour télécharger des concerts en replay et les découper automatiquement ou manuellement en pistes audio avec pochette et métadonnées.</p>
 </div>
 
 <p align="center">
-  <img src="screenshot.png" alt="Aperçu de ConcertSplitter v2.6.0" width="850">
+  <img src="screenshot.png" alt="Aperçu de ConcertSplitter v2.7.0" width="850">
 </p>
 
 ## 💡 Pourquoi ConcertSplitter ?
 Transformer un concert ou une émission musicale diffusée en replay (Arte Concert, France.tv, Taratata, YouTube...) en un véritable album audio nécessite habituellement de jongler entre **3 ou 4 outils différents** : un téléchargeur vidéo, un éditeur audio comme Audacity pour repérer les silences et découper les morceaux, puis un gestionnaire de tags comme Kid3 pour nommer les pistes et ajouter la pochette.
 
 **ConcertSplitter réunit tout ce flux en une seule fenêtre native Linux :** vous collez le lien (ou ouvrez un fichier local), vous visualisez les silences et les discours sur l'onde sonore, vous ajustez ou découpez les pistes directement à la souris, vous appliquez une pochette carrée et vous obtenez un dossier prêt pour votre lecteur audio ou votre autoradio.
+
+## Nouveautés de la v2.7.0
+- **Onde sonore haute précision :** zoom fluide à la molette avec `Ctrl`, défilement horizontal avec `Shift` et suivi automatique du curseur pendant la lecture continue.
+- **Mastering audio en direct :** préréglages **Original**, **Clarté Live** et **Dynamique Radio** disponibles à l'export et en pré-écoute. Une bulle d'aide intégrée explique leur effet ; la pré-écoute applique aussi la normalisation EBU R128 lorsqu'elle est activée.
+- **Ergonomie adaptative :** hauteur minimale sécurisée à 690 px, bouton d'analyse ancré en bas du panneau latéral et espacement optimisé des options d'export pour les écrans d'ordinateurs portables.
 
 ## Nouveautés de la v2.6.0
 - **Marqueurs à la volée :** pendant la lecture continue, **M** pose un repère sans interrompre la musique ; **Shift+M** le supprime et **Ctrl+M** transforme les repères en pistes ou découpe les pistes existantes. Les marqueurs sont conservés dans les projets `.csplit.json`.
@@ -34,7 +39,7 @@ Transformer un concert ou une émission musicale diffusée en replay (Arte Conce
   - **Double-clic gauche :** Scinde la piste en deux à l'endroit exact du curseur, ou crée une piste dans une zone vide.
   - **Clic droit :** Supprime instantanément le segment sous le curseur (idéal pour retirer les interviews, discours ou applaudissements).
   - **Clic molette :** Lance une pré-écoute de 8 secondes à l'emplacement du curseur.
-  - **Mode `🔍 Zoom piste` :** Agrandissement haute finesse autour de la piste sélectionnée (`±10 s`) pour un calage chirurgical.
+  - **Zoom de l'onde sonore :** mode `🔍 Zoom piste` autour du segment sélectionné (`±10 s`), zoom fluide avec `Ctrl` + molette et défilement horizontal avec `Shift` + molette. En lecture continue, le curseur reste suivi dans la vue zoomée.
 - **Historique d'annulation (`↩ Annuler` / `Ctrl + Z`) :** Revenez en arrière à tout moment (jusqu'à 30 opérations) en cas de coupure ou de suppression involontaire.
 - **Découpage automatique ou manuel :**
   - Par chapitres intégrés (si aucun chapitre n'est disponible, une piste globale est créée et reste entièrement éditable sur l'onde).
@@ -48,7 +53,7 @@ Transformer un concert ou une émission musicale diffusée en replay (Arte Conce
   - Pré-écoutes protégées contre les chevauchements ; la lecture continue utilise le streaming audio sans créer de gros fichier temporaire.
   - Les champs Artiste, Album et Année sont pré-remplis à partir du nom du fichier, du titre vidéo ou des métadonnées yt-dlp lorsqu'elles sont disponibles.
 - **Pochette d'album (1:1) :** Récupération automatique de la vignette vidéo, recherche iTunes, accès à Google Images, collage direct depuis le presse-papiers ou sélection d'un fichier local (recadrage carré `800×800 px` intégré).
-- **Traitement audio & Tags :** Fondu doux en début/fin de piste (`0,5 s`), normalisation du volume (EBU R128), export en MP3, FLAC, M4A ou Opus avec tags complets (Artiste, Album, Année, Piste), ou copie directe sans ré-encodage.
+- **Traitement audio & Tags :** Fondu doux en début/fin de piste (`0,5 s`), normalisation du volume (EBU R128) et préréglages de mastering **Original**, **Clarté Live** et **Dynamique Radio**, appliqués à l'export comme en pré-écoute. Export en MP3, FLAC, M4A ou Opus avec tags complets (Artiste, Album, Année, Piste), ou copie directe sans ré-encodage.
   - Les pochettes sont intégrées aux fichiers MP3, M4A et FLAC.
   - Les fichiers sont d'abord écrits dans un emplacement temporaire, puis publiés de manière atomique pour éviter les sorties incomplètes en cas d'erreur.
   - Un bouton **« Ouvrir le dossier »** permet d'accéder directement au résultat.
@@ -65,8 +70,8 @@ Transformer un concert ou une émission musicale diffusée en replay (Arte Conce
   * **Fedora** 40 ou plus récent / **Arch Linux**
 
 ### Étapes d'installation
-1. Téléchargez le fichier **`ConcertSplitter-2.6.0-x86_64.AppImage`** (~34 Mo) dans l'onglet **[Releases](../../releases)**.
-2. Faites un clic droit sur le fichier > **Propriétés** > **Permissions** > cochez **Autoriser l'exécution du fichier comme un programme** (ou via le terminal : `chmod +x ConcertSplitter-2.6.0-x86_64.AppImage`).
+1. Téléchargez le fichier **`ConcertSplitter-2.7.0-x86_64.AppImage`** (~34 Mo) dans l'onglet **[Releases](../../releases)**.
+2. Faites un clic droit sur le fichier > **Propriétés** > **Permissions** > cochez **Autoriser l'exécution du fichier comme un programme** (ou via le terminal : `chmod +x ConcertSplitter-2.7.0-x86_64.AppImage`).
 3. Double-cliquez sur le fichier pour lancer l'application.
 
 ## 🛠️ Compiler soi-même l'AppImage
