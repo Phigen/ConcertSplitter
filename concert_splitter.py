@@ -207,6 +207,8 @@ class ConcertSplitterWindow(Gtk.Window):
         self.waveform_peaks = []
         self.last_wave_click_time = None
         self.selected_track_idx = -1
+        self.wave_zoom = 1.0
+        self.wave_offset = 0.0
         self.wave_zoom_mode = False
         self.dragging_edge = None
         self.hover_edge = None
@@ -679,6 +681,11 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_wave_zoom.connect("toggled", self.on_wave_zoom_toggled)
         hbox_right_top.pack_start(self.btn_wave_zoom, False, False, 6)
 
+        self.lbl_wave_zoom = Gtk.Label(xalign=0)
+        self.lbl_wave_zoom.set_opacity(0.65)
+        self.lbl_wave_zoom.set_no_show_all(True)
+        hbox_right_top.pack_start(self.lbl_wave_zoom, False, False, 0)
+
         self.lbl_summary = Gtk.Label(label="En attente d'analyse", xalign=1)
         self.lbl_summary.set_opacity(0.8)
         hbox_right_top.pack_end(self.lbl_summary, True, True, 0)
@@ -693,6 +700,7 @@ class ConcertSplitterWindow(Gtk.Window):
             | Gdk.EventMask.BUTTON_RELEASE_MASK
             | Gdk.EventMask.POINTER_MOTION_MASK
             | Gdk.EventMask.LEAVE_NOTIFY_MASK
+            | Gdk.EventMask.SCROLL_MASK
         )
         self.wave_eventbox.connect("button-press-event", self.on_wave_clicked)
         self.wave_eventbox.connect("button-release-event", self.on_wave_released)
@@ -701,6 +709,7 @@ class ConcertSplitterWindow(Gtk.Window):
         self.wave_eventbox.connect("size-allocate", self.on_wave_resized)
         self.wave_eventbox.set_tooltip_text(
             "Clic gauche : sélectionner • Double-clic : scinder • Clic droit : supprimer ce passage\n"
+            "Ctrl+molette : zoom • Shift+molette : défiler • "
             "←/→ : déplacer le curseur (±1 s, Shift ±0,1 s) • S : scinder au curseur"
         )
 
@@ -709,6 +718,8 @@ class ConcertSplitterWindow(Gtk.Window):
         self.wave_area.set_size_request(200, 76)
         self.wave_area.set_hexpand(True)
         self.wave_area.connect("draw", self.on_wave_draw)
+        self.wave_area.add_events(Gdk.EventMask.SCROLL_MASK)
+        self.wave_area.connect("scroll-event", self.on_wave_scroll)
         self.wave_eventbox.add(self.wave_area)
         right_box.pack_start(self.wave_eventbox, False, False, 0)
 
@@ -921,6 +932,19 @@ class ConcertSplitterWindow(Gtk.Window):
     # --- FORME D'ONDE INTERACTIVE (CAIRO) AVEC ZOOM PISTE ---
     def on_wave_zoom_toggled(self, btn):
         self.wave_zoom_mode = btn.get_active()
+        if self.wave_zoom_mode:
+            if self.wave_zoom > 1.0:
+                btn.set_active(False)
+                return
+            if not (0 <= self.selected_track_idx < len(self.detected_segments)):
+                self.wave_zoom_mode = False
+                btn.set_active(False)
+                return
+            self._zoom_to_selected_track()
+        else:
+            self.wave_zoom = 1.0
+            self.wave_offset = 0.0
+            self._update_wave_zoom_label()
         self.refresh_waveform_image()
 
     def on_export_format_changed(self, combo):
@@ -929,19 +953,100 @@ class ConcertSplitterWindow(Gtk.Window):
         self.chk_norm.set_sensitive(not copy_mode)
 
     def _get_visible_time_range(self):
-        if self.wave_zoom_mode and 0 <= self.selected_track_idx < len(self.detected_segments):
-            s, e, _, _ = self.detected_segments[self.selected_track_idx]
-            view_start = max(0.0, s - 10.0)
-            view_end = min(self.total_duration, e + 10.0)
-            if view_end > view_start + 1.0:
-                return view_start, view_end
-        return 0.0, self.total_duration
+        if self.total_duration <= 0:
+            return 0.0, 0.0
+        self.wave_zoom = min(20.0, max(1.0, self.wave_zoom))
+        visible_duration = self.total_duration / self.wave_zoom
+        scrollable = max(0.0, self.total_duration - visible_duration)
+        self.wave_offset = min(1.0, max(0.0, self.wave_offset))
+        view_start = self.wave_offset * scrollable
+        return view_start, view_start + visible_duration
+
+    def _update_wave_zoom_label(self):
+        if not hasattr(self, "lbl_wave_zoom"):
+            return
+        if self.wave_zoom > 1.0:
+            self.lbl_wave_zoom.set_text(f"Zoom {self.wave_zoom:.1f}x")
+            self.lbl_wave_zoom.show()
+        else:
+            self.lbl_wave_zoom.hide()
+
+    def _zoom_to_selected_track(self):
+        if not (0 <= self.selected_track_idx < len(self.detected_segments)):
+            return
+        start, end, _, _ = self.detected_segments[self.selected_track_idx]
+        view_start = max(0.0, start - 10.0)
+        view_end = min(self.total_duration, end + 10.0)
+        target_duration = max(1.0, view_end - view_start)
+        self.wave_zoom = min(20.0, max(1.0, self.total_duration / target_duration))
+        visible_duration = self.total_duration / self.wave_zoom
+        centered_start = (start + end - visible_duration) / 2.0
+        scrollable = max(0.0, self.total_duration - visible_duration)
+        self.wave_offset = (
+            min(1.0, max(0.0, centered_start / scrollable))
+            if scrollable > 0
+            else 0.0
+        )
+        self._update_wave_zoom_label()
+
+    def on_wave_scroll(self, widget, event):
+        if self.total_duration <= 0:
+            return False
+
+        ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
+        shift = bool(event.state & Gdk.ModifierType.SHIFT_MASK)
+        direction = event.direction
+        delta_x = 0.0
+        delta_y = 0.0
+        smooth = direction == Gdk.ScrollDirection.SMOOTH
+        if smooth:
+            _, delta_x, delta_y = event.get_scroll_deltas()
+        else:
+            delta_y = {
+                Gdk.ScrollDirection.UP: -1.0,
+                Gdk.ScrollDirection.DOWN: 1.0,
+            }.get(direction, 0.0)
+            delta_x = {
+                Gdk.ScrollDirection.LEFT: -1.0,
+                Gdk.ScrollDirection.RIGHT: 1.0,
+            }.get(direction, 0.0)
+
+        v_start, v_end = self._get_visible_time_range()
+        visible_duration = v_end - v_start
+        width = max(1, widget.get_allocated_width())
+        if ctrl:
+            scroll = delta_y
+            if scroll == 0:
+                return False
+            anchor_x = min(1.0, max(0.0, event.x / width))
+            anchor_time = v_start + anchor_x * visible_duration
+            new_zoom = min(20.0, max(1.0, self.wave_zoom * (1.2 ** -scroll)))
+            new_visible_duration = self.total_duration / new_zoom
+            scrollable = max(0.0, self.total_duration - new_visible_duration)
+            new_start = anchor_time - anchor_x * new_visible_duration
+            self.wave_zoom = new_zoom
+            self.wave_offset = (
+                min(1.0, max(0.0, new_start / scrollable))
+                if scrollable > 0
+                else 0.0
+            )
+        elif self.wave_zoom > 1.0 and (shift or delta_x != 0.0):
+            scroll = delta_x if delta_x != 0.0 else delta_y
+            if scroll == 0:
+                return False
+            self.wave_offset = min(1.0, max(0.0, self.wave_offset + scroll * 0.05))
+        else:
+            return False
+
+        self._update_wave_zoom_label()
+        self.refresh_waveform_image()
+        return True
 
     def compute_waveform(self, ffmpeg_bin, filepath, num_bins=12000):
         try:
             cmd = [
                 ffmpeg_bin, "-v", "error", "-vn", "-sn", "-dn", "-i", filepath,
-                "-ac", "1", "-ar", "1000", "-f", "s16le", "-"
+                "-ac", "1", "-ar", "8000", "-f", "s16le", "-"
             ]
             p_wave = subprocess.Popen(
                 cmd,
@@ -961,14 +1066,17 @@ class ConcertSplitterWindow(Gtk.Window):
             samples.frombytes(res.stdout[: len(res.stdout) - (len(res.stdout) % 2)])
             if not samples:
                 return []
-            step = max(1, len(samples) // num_bins)
+            step = max(1, (len(samples) + num_bins - 1) // num_bins)
             peaks = []
-            for i in range(0, len(samples), step):
-                chunk = samples[i : i + step]
-                peaks.append(max(abs(x) for x in chunk) / 32768.0)
+            for start in range(0, len(samples), step):
+                end = min(len(samples), start + step)
+                peak = 0
+                for index in range(start, end):
+                    peak = max(peak, abs(samples[index]))
+                peaks.append(peak / 32768.0)
             max_p = max(peaks) if peaks else 1.0
             if max_p > 0:
-                peaks = [min(1.0, p / max_p) for p in peaks]
+                peaks = [min(1.0, peak / max_p) for peak in peaks]
             return peaks[:num_bins]
         except InterruptedError:
             raise
@@ -1041,7 +1149,13 @@ class ConcertSplitterWindow(Gtk.Window):
 
             if m > 0:
                 bar_w = max(1.5, (w / m) * 0.75)
-                for j, amp in enumerate(visible_peaks):
+                for j, point in enumerate(visible_peaks):
+                    if isinstance(point, dict):
+                        amp = point.get("amplitude", point.get("amp", 0.0))
+                    elif isinstance(point, (tuple, list)):
+                        amp = point[0] if point else 0.0
+                    else:
+                        amp = point
                     x = (j / m) * w
                     t_pos = v_start + (j / m) * v_dur
                     is_sel = False
@@ -1050,9 +1164,9 @@ class ConcertSplitterWindow(Gtk.Window):
                         is_sel = (s_sel <= t_pos <= e_sel)
 
                     if is_sel:
-                        ctx.set_source_rgb(0.22, 0.74, 0.97)
+                        ctx.set_source_rgb(0.58, 0.88, 1.0)
                     else:
-                        ctx.set_source_rgb(0.65, 0.75, 0.85)
+                        ctx.set_source_rgb(0.30, 0.64, 1.0)
 
                     bar_h = max(2.0, amp * (h - 14))
                     ctx.rectangle(x, cy - bar_h / 2.0, bar_w, bar_h)
@@ -1809,6 +1923,17 @@ class ConcertSplitterWindow(Gtk.Window):
                 self.playback_position = elapsed_position
                 if active_mode == "cursor":
                     self.last_wave_click_time = elapsed_position
+                if continuous and self.wave_zoom > 1.0 and self.total_duration > 0:
+                    view_start, view_end = self._get_visible_time_range()
+                    visible_duration = view_end - view_start
+                    if elapsed_position > view_start + visible_duration * 0.8:
+                        scrollable = max(0.0, self.total_duration - visible_duration)
+                        target_start = elapsed_position - visible_duration * 0.8
+                        self.wave_offset = (
+                            min(1.0, max(0.0, target_start / scrollable))
+                            if scrollable > 0
+                            else 0.0
+                        )
                 self.refresh_waveform_image()
                 return True
 
@@ -2239,6 +2364,8 @@ class ConcertSplitterWindow(Gtk.Window):
             self.btn_wave_zoom.set_sensitive(c == 1 and bool(self.waveform_peaks))
             if c != 1 and self.btn_wave_zoom.get_active():
                 self.btn_wave_zoom.set_active(False)
+            elif c == 1 and self.btn_wave_zoom.get_active():
+                self._zoom_to_selected_track()
         if hasattr(self, "wave_area"):
             self.refresh_waveform_image()
 
@@ -3027,7 +3154,10 @@ class ConcertSplitterWindow(Gtk.Window):
         self.last_wave_click_time = None
         self.selected_track_idx = -1
         self.wave_zoom_mode = False
+        self.wave_zoom = 1.0
+        self.wave_offset = 0.0
         self.btn_wave_zoom.set_active(False)
+        self._update_wave_zoom_label()
         self._populate_tree(self.detected_segments, duration)
         self.set_progress(1.0, f"Projet chargé : {len(self.detected_segments)} pistes.", False)
         self.set_buttons_sensitive(True)
@@ -3708,6 +3838,11 @@ class ConcertSplitterWindow(Gtk.Window):
         self.last_wave_click_time = None
         self.selected_track_idx = -1
         self.wave_zoom_mode = False
+        self.wave_zoom = 1.0
+        self.wave_offset = 0.0
+        if self.btn_wave_zoom.get_active():
+            self.btn_wave_zoom.set_active(False)
+        self._update_wave_zoom_label()
         self.dragging_edge = None
         self.hover_edge = None
         source_mode = self.source_stack.get_visible_child_name()
