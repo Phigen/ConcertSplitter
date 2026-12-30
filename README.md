@@ -13,29 +13,6 @@ Transformer un concert ou une émission musicale diffusée en replay (Arte Conce
 
 **ConcertSplitter réunit tout ce flux en une seule fenêtre native Linux :** vous collez le lien (ou ouvrez un fichier local), vous visualisez les silences et les discours sur l'onde sonore, vous ajustez ou découpez les pistes directement à la souris, vous appliquez une pochette carrée et vous obtenez un dossier prêt pour votre lecteur audio ou votre autoradio.
 
-## Nouveautés de la v2.8.0
-- **Magnétisme intelligent sur les silences :** au survol, au déplacement des bornes ou au double-clic, l'onde propose les creux de silence proches comme points d'alignement. Maintenez `Alt` pour désactiver l'aimantation.
-- **Recherche et nettoyage des tracklists :** recherchez des setlists sur Setlist.fm depuis la fenêtre de collage. Les pistes numérotées et leurs sous-lignes sont regroupées automatiquement, les commandes parasites supprimées et la liste revient en haut après collage.
-- **Galerie de pochettes unifiée :** les images collées avec `Ctrl+V` ou le bouton dédié et les résultats iTunes restent mémorisés dans la fenêtre de recherche. Comparez les miniatures et recadrez l'image carrée par glisser-déposer et à la molette avant application.
-- **Édition clavier et projets :** `F2` renomme la piste sélectionnée, `Tab` / `Shift+Tab` enchaîne les pistes ; un fichier `.csplit.json` choisi dans **Fichier local** ouvre directement le projet.
-
-## Nouveautés de la v2.7.0
-- **Onde sonore haute précision :** zoom fluide à la molette avec `Ctrl`, défilement horizontal avec `Shift` et suivi automatique du curseur pendant la lecture continue.
-- **Mastering audio en direct :** préréglages **Original**, **Clarté Live** et **Dynamique Radio** disponibles à l'export et en pré-écoute. Une bulle d'aide intégrée explique leur effet ; la pré-écoute applique aussi la normalisation EBU R128 lorsqu'elle est activée.
-- **Ergonomie adaptative :** hauteur minimale sécurisée à 690 px, bouton d'analyse ancré en bas du panneau latéral et espacement optimisé des options d'export pour les écrans d'ordinateurs portables.
-
-## Nouveautés de la v2.6.0
-- **Marqueurs à la volée :** pendant la lecture continue, **M** pose un repère sans interrompre la musique ; **Shift+M** le supprime et **Ctrl+M** transforme les repères en pistes ou découpe les pistes existantes. Les marqueurs sont conservés dans les projets `.csplit.json`.
-- **Intégration au menu Linux :** le bouton **📌 Menu** dans la barre de titre crée ou met à jour en un clic le raccourci ConcertSplitter du menu **Son et vidéo**, avec son icône officielle. Il se place automatiquement à l'opposé des boutons de fenêtre.
-- **Téléchargements vidéo plus robustes :** recherche de secours des flux intégrés `.m3u8` / `.mpd` dans les pages Web, prise en charge des liens de manifeste collés directement depuis le navigateur et affichage détaillé de l'avancement du téléchargement.
-
-## Nouveautés de la v2.5.0
-- **Lecture et transition :** la lecture continue en streaming démarre au curseur et le suit en temps réel ; utilisez **Espace** ou le bouton **Lecture** pour démarrer/arrêter. La touche **T** écoute la transition entre deux pistes.
-- **Interface plus fluide :** les contrôles temporels sont sous l'onde sonore, les commandes d'édition de liste sous le tableau, et la fenêtre se redimensionne plus librement.
-- **Métadonnées pré-remplies intelligemment :** Artiste, Album et Année sont proposés depuis le titre de la vidéo ou le nom du fichier, complétés par les champs yt-dlp (`artist`, `creator`, `series`, `alt_title`, `album`, année) utilisés notamment par Arte Concert, France TV et YouTube. Les saisies manuelles sont préservées.
-- **Sauvegarde de secours :** l'état du projet est sauvegardé discrètement en arrière-plan ; au prochain démarrage, ConcertSplitter propose de restaurer une session interrompue.
-- **Fonctions de la v2.4.0 conservées :** export sélectif avec numérotation continue, nettoyage des pistes de moins de 30 secondes, import intelligent de tracklists/setlists et projets `.csplit.json` autonomes.
-
 ## ✨ Fonctionnalités
 - **Interface moderne en vue scindée (Split-View) :** Panneau latéral dédié aux réglages (source URL ou fichier local, dossier de sortie, méthode de découpage, pochette, tags) et large espace de travail panoramique adaptatif dans une fenêtre native Linux.
 - **Onde sonore haute précision & Édition directe à la souris :**
