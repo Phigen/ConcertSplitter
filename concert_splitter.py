@@ -9,6 +9,7 @@ import binascii
 import cairo
 import atexit
 import datetime
+import html
 import json
 import logging
 import math
@@ -27,11 +28,51 @@ import threading
 import urllib.parse
 import urllib.request
 import webbrowser
+from html.parser import HTMLParser
 
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango
+
+EMBEDDED_MANIFEST_RE = re.compile(
+    r"""(?P<url>(?:(?:https?:)?//[^\s"'<>\\]*|(?:\.\.?/|/)?[A-Za-z0-9_~%.-][A-Za-z0-9_~%./+-]*)\.(?:m3u8|mpd)(?:\?[^\s"'<>\\]*)?)""",
+    re.IGNORECASE,
+)
+
+
+class _EmbeddedPageParser(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.og_title = None
+        self._title_parts = []
+        self._inside_title = False
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        attributes = dict(attrs)
+        if tag == "meta":
+            property_name = (
+                attributes.get("property") or attributes.get("name") or ""
+            ).lower()
+            if property_name == "og:title":
+                self.og_title = attributes.get("content", "").strip() or None
+        elif tag == "title":
+            self._inside_title = True
+
+    def handle_endtag(self, tag):
+        if tag.lower() == "title":
+            self._inside_title = False
+
+    def handle_data(self, data):
+        if self._inside_title:
+            self._title_parts.append(data)
+
+    def get_title(self):
+        return self.og_title or " ".join(
+            "".join(self._title_parts).split()
+        ) or None
+
 
 CUSTOM_CSS = b"""
 .sidebar {
@@ -3225,6 +3266,73 @@ class ConcertSplitterWindow(Gtk.Window):
         res = subprocess.run([ffprobe_bin, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", fp], capture_output=True, text=True)
         return float(res.stdout.strip())
 
+    def _find_embedded_streams(self, page_url):
+        request = urllib.request.Request(
+            page_url,
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                )
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=15) as response:
+                page_bytes = response.read()
+                charset = response.headers.get_content_charset()
+        except (OSError, ValueError) as error:
+            raise RuntimeError(
+                "Impossible de lire la page Web pour y rechercher un flux vidéo.\n"
+                "Collez directement l'URL .m3u8 depuis l'onglet Réseau (F12) "
+                f"du navigateur.\n\nDétail : {error}"
+            ) from error
+
+        try:
+            page_html = page_bytes.decode(charset or "utf-8", errors="replace")
+        except LookupError:
+            page_html = page_bytes.decode("utf-8", errors="replace")
+        normalized_html = html.unescape(
+            page_html.replace("\\/", "/")
+            .replace("\\u002F", "/")
+            .replace("\\u002f", "/")
+        )
+
+        metadata_parser = _EmbeddedPageParser()
+        metadata_parser.feed(normalized_html)
+        metadata_parser.close()
+        streams = []
+        seen_streams = set()
+        for match in EMBEDDED_MANIFEST_RE.finditer(normalized_html):
+            candidate = match.group("url").rstrip("),;]}")
+            stream_url = urllib.parse.urljoin(page_url, candidate)
+            parsed_url = urllib.parse.urlsplit(stream_url)
+            if (
+                parsed_url.scheme.lower() not in ("http", "https")
+                or not parsed_url.netloc
+                or not parsed_url.path.lower().endswith((".m3u8", ".mpd"))
+                or stream_url in seen_streams
+            ):
+                continue
+            seen_streams.add(stream_url)
+            streams.append(stream_url)
+        return streams, metadata_parser.get_title()
+
+    def _should_find_embedded_stream(self, url, returncode, output, media_files):
+        if urllib.parse.urlsplit(url).path.lower().endswith((".m3u8", ".mpd")):
+            return False
+        no_video_error = re.search(
+            r"\bno\s+(?:suitable\s+)?videos?\b"
+            r"|\b(?:could not|unable to)\s+find\s+(?:a\s+)?video\b"
+            r"|\bvideo\s+(?:was\s+)?not found\b",
+            output,
+            re.IGNORECASE,
+        )
+        return (
+            "unsupported url" in output.lower()
+            or no_video_error is not None
+            or (returncode == 0 and not media_files)
+        )
+
     def download_from_url(self, ytdlp_bin, ffmpeg_bin, url, update_cover=True):
         if self.cached_url == url and self.cached_downloaded_file and os.path.isfile(self.cached_downloaded_file):
             return self.cached_downloaded_file
@@ -3232,57 +3340,287 @@ class ConcertSplitterWindow(Gtk.Window):
         for f in os.listdir(self.temp_dir):
             os.remove(os.path.join(self.temp_dir, f))
         self.set_progress(0.0, "Connexion à la plateforme...", pulse=True)
-        cmd = [
-            ytdlp_bin,
-            "--ffmpeg-location",
-            os.path.dirname(ffmpeg_bin),
-            "-f",
-            "bestaudio/best",
-        ]
-        if self._restoring_project_data:
-            cmd.append("--no-write-thumbnail")
-        else:
-            cmd.extend(["--embed-chapters", "--write-thumbnail", "--convert-thumbnails", "jpg"])
-        cmd.extend([
-            "--no-playlist",
-            "--newline",
-            "--no-simulate",
-            "--print-json",
-            "-o",
-            os.path.join(self.temp_dir, "%(title)s.%(ext)s"),
-            url,
-        ])
-        p = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            bufsize=1,
-            start_new_session=(platform.system() != "Windows"),
-        )
-        self.active_process = p
-        for line in p.stdout:
-            if self.cancel_requested:
-                break
-            stripped_line = line.strip()
-            if stripped_line.startswith("{") and stripped_line.endswith("}"):
-                try:
-                    parsed_info = json.loads(stripped_line)
-                except json.JSONDecodeError:
-                    logging.warning("Impossible de décoder les métadonnées JSON de yt-dlp.")
-                else:
+        total_video_duration = 0.0
+
+        def duration_from_info(info):
+            duration = (info.get("duration") or 0) if isinstance(info, dict) else 0
+            try:
+                duration = float(duration)
+            except (TypeError, ValueError, OverflowError):
+                return 0.0
+            return duration if math.isfinite(duration) and duration > 0 else 0.0
+
+        def extract_video_info(target_url, referer=None):
+            self.set_progress(
+                pulse=True, status="Récupération des informations vidéo..."
+            )
+            command = [
+                ytdlp_bin,
+                "--no-playlist",
+                "--skip-download",
+                "--dump-single-json",
+                "--quiet",
+                "--no-warnings",
+            ]
+            if referer:
+                command.extend(["--referer", referer])
+            command.append(target_url)
+            process = subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                start_new_session=(platform.system() != "Windows"),
+            )
+            self.active_process = process
+            output_lines = []
+            found_info = None
+            for line in process.stdout:
+                output_lines.append(line)
+                if self.cancel_requested:
+                    break
+                for record in line.replace("\r", "\n").splitlines():
+                    try:
+                        parsed_info = json.loads(record.strip())
+                    except json.JSONDecodeError:
+                        continue
                     if isinstance(parsed_info, dict):
-                        video_info = parsed_info
-            m = re.search(r"(\d+(?:\.\d+)?)%", line)
-            if "[download]" in line and m:
-                self.set_progress(float(m.group(1)) / 100.0, line.replace("[download]", "Téléchargement :").strip(), False)
-        p.wait()
-        self.active_process = None
-        if self.cancel_requested:
-            raise InterruptedError("Analyse annulée par l'utilisateur.")
-        if p.returncode != 0:
+                        found_info = parsed_info
+            process.wait()
+            self.active_process = None
+            if self.cancel_requested:
+                raise InterruptedError("Analyse annulée par l'utilisateur.")
+            if process.returncode != 0 or found_info is None:
+                logging.debug(
+                    "yt-dlp n'a pas fourni de métadonnées avant le téléchargement : %s",
+                    "".join(output_lines).strip(),
+                )
+            return found_info
+
+        def run_ytdlp(target_url, referer=None):
+            command = [
+                ytdlp_bin,
+                "--ffmpeg-location",
+                os.path.dirname(ffmpeg_bin),
+                "-f",
+                "bestaudio/best",
+            ]
+            if self._restoring_project_data:
+                command.append("--no-write-thumbnail")
+            else:
+                command.extend(
+                    [
+                        "--embed-chapters",
+                        "--write-thumbnail",
+                        "--convert-thumbnails",
+                        "jpg",
+                    ]
+                )
+            command.extend(
+                [
+                    "--no-playlist",
+                    "--newline",
+                    "-o",
+                    os.path.join(self.temp_dir, "%(title)s.%(ext)s"),
+                ]
+            )
+            if referer:
+                command.extend(["--referer", referer])
+            command.append(target_url)
+
+            process = subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                env={**os.environ, "PYTHONUNBUFFERED": "1"},
+                start_new_session=(platform.system() != "Windows"),
+            )
+            self.active_process = process
+            output_lines = []
+            found_video_info = None
+
+            def process_record(record):
+                nonlocal found_video_info
+                if self.cancel_requested or not record:
+                    return
+                output_lines.append(record)
+                stripped_line = record.strip()
+                if stripped_line.startswith("{") and stripped_line.endswith("}"):
+                    try:
+                        parsed_info = json.loads(stripped_line)
+                    except json.JSONDecodeError:
+                        logging.warning(
+                            "Impossible de décoder les métadonnées JSON de yt-dlp."
+                        )
+                    else:
+                        if isinstance(parsed_info, dict):
+                            found_video_info = parsed_info
+
+                progress = re.search(r"(\d+(?:\.\d+)?)%", record)
+                if "[download]" in record and progress:
+                    pct = float(progress.group(1))
+                    self.set_progress(
+                        pct / 100.0,
+                        record.replace("[download]", "Téléchargement :").strip(),
+                        False,
+                    )
+                    return
+
+                ffmpeg_time = re.search(
+                    r"\btime=(\d+):(\d{2}):(\d{2}(?:\.\d+)?)", record
+                )
+                if ffmpeg_time:
+                    hours, minutes, seconds = ffmpeg_time.groups()
+                    elapsed_seconds = (
+                        int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+                    )
+                    elapsed_label = (
+                        f"{int(elapsed_seconds) // 60:02d}:"
+                        f"{int(elapsed_seconds) % 60:02d}"
+                    )
+                    if total_video_duration > 0:
+                        fraction = min(
+                            0.99, max(0.0, elapsed_seconds / total_video_duration)
+                        )
+                        total_label = (
+                            f"{int(total_video_duration) // 60:02d}:"
+                            f"{int(total_video_duration) % 60:02d}"
+                        )
+                        self.set_progress(
+                            fraction,
+                            f"Téléchargement du flux : "
+                            f"{round(fraction * 100)} % "
+                            f"({elapsed_label} / {total_label})",
+                            False,
+                        )
+                    else:
+                        self.set_progress(
+                            status=f"Téléchargement du flux : "
+                            f"{elapsed_label} récupérés...",
+                            pulse=True,
+                        )
+                    return
+
+                fragment = re.search(
+                    r"\bfrag(?:ments?)?\s*(?::\s*)?(\d+)\s*(?:/|of)\s*(\d+)",
+                    record,
+                    re.IGNORECASE,
+                )
+                if fragment and int(fragment.group(2)) > 0:
+                    completed = int(fragment.group(1))
+                    total = int(fragment.group(2))
+                    fraction = min(1.0, completed / total)
+                    self.set_progress(
+                        fraction,
+                        f"Téléchargement : {round(fraction * 100)} % "
+                        f"(fragment {completed}/{total})",
+                        False,
+                    )
+                    return
+
+            for line in process.stdout:
+                for record in line.replace("\r", "\n").splitlines():
+                    process_record(record)
+            process.wait()
+            self.active_process = None
+            if self.cancel_requested:
+                raise InterruptedError("Analyse annulée par l'utilisateur.")
+            return process.returncode, found_video_info, "\n".join(output_lines)
+
+        def downloaded_media_files():
+            return [
+                os.path.join(self.temp_dir, name)
+                for name in os.listdir(self.temp_dir)
+                if os.path.isfile(os.path.join(self.temp_dir, name))
+                and not name.lower().endswith(
+                    (".jpg", ".jpeg", ".png", ".webp")
+                )
+            ]
+
+        video_info = extract_video_info(url)
+        total_video_duration = duration_from_info(video_info)
+        self.set_progress(
+            pulse=True, status="Téléchargement et extraction audio..."
+        )
+        returncode, downloaded_info, output = run_ytdlp(url)
+        if downloaded_info:
+            video_info = downloaded_info
+            if total_video_duration <= 0:
+                total_video_duration = duration_from_info(downloaded_info)
+        media_files = downloaded_media_files()
+        if self._should_find_embedded_stream(
+            url, returncode, output, media_files
+        ):
+            self.set_progress(
+                pulse=True,
+                status="Recherche d'un flux vidéo intégré dans la page...",
+            )
+            embedded_streams, page_title = self._find_embedded_streams(url)
+            if not embedded_streams:
+                raise RuntimeError(
+                    "Aucun flux vidéo intégré (.m3u8 ou .mpd) n'a été trouvé "
+                    "dans cette page. Collez directement l'URL .m3u8 depuis "
+                    "l'onglet Réseau (F12) du navigateur."
+                )
+
+            last_stream_error = ""
+            for stream_url in embedded_streams:
+                for name in os.listdir(self.temp_dir):
+                    path = os.path.join(self.temp_dir, name)
+                    if os.path.isfile(path):
+                        os.remove(path)
+                stream_info = extract_video_info(stream_url, referer=url)
+                stream_duration = duration_from_info(stream_info)
+                if stream_duration > 0:
+                    total_video_duration = stream_duration
+                self.set_progress(
+                    pulse=True,
+                    status="Téléchargement du flux vidéo intégré...",
+                )
+                returncode, stream_video_info, output = run_ytdlp(
+                    stream_url, referer=url
+                )
+                media_files = downloaded_media_files()
+                if returncode == 0 and media_files:
+                    video_info = stream_video_info or stream_info or video_info
+                    if total_video_duration <= 0:
+                        total_video_duration = duration_from_info(video_info)
+                    break
+                last_stream_error = output.strip()
+            else:
+                GLib.idle_add(self._set_update_button_visible, True)
+                detail = (
+                    f"\n\nDétail : {last_stream_error}"
+                    if last_stream_error
+                    else ""
+                )
+                raise RuntimeError(
+                    "Échec du téléchargement du flux vidéo intégré.\n"
+                    "Vérifiez le lien ou cliquez sur 'Réparer le moteur vidéo' "
+                    f"en haut à droite.{detail}"
+                )
+
+            if not isinstance(video_info, dict):
+                video_info = {}
+            if (
+                page_title
+                and not (
+                    isinstance(video_info.get("title"), str)
+                    and video_info["title"].strip()
+                )
+            ):
+                video_info["title"] = page_title
+        elif returncode != 0:
             GLib.idle_add(self._set_update_button_visible, True)
             raise RuntimeError("Échec du téléchargement.\nVérifiez le lien ou cliquez sur 'Réparer le moteur vidéo' en haut à droite.")
+        elif not media_files:
+            raise RuntimeError(
+                "yt-dlp n'a téléchargé aucun fichier vidéo exploitable."
+            )
+
         audio_f, thumb_f = None, None
         for f in os.listdir(self.temp_dir):
             fp = os.path.join(self.temp_dir, f)
@@ -3365,11 +3703,22 @@ class ConcertSplitterWindow(Gtk.Window):
                 self.current_project_path = None
                 self.auto_fill_metadata(tf, video_info)
             self.current_target_file = tf
+            preparation_status = (
+                "Extraction audio terminée, préparation de l'analyse..."
+                if is_url
+                else "Préparation de l'analyse..."
+            )
+            self.set_progress(
+                pulse=True, status=preparation_status
+            )
             tdur = self.get_duration(ffp, tf)
             self.total_duration = tdur
             segs = []
             if analysis_settings["analysis_mode"] == "chapters":
-                self.set_progress(pulse=True, status="Analyse des chapitres...")
+                self.set_progress(
+                    pulse=True,
+                    status="Détection des silences et chapitres...",
+                )
                 res = subprocess.run([ffp, "-v", "quiet", "-print_format", "json", "-show_chapters", tf], capture_output=True, text=True)
                 for i, ch in enumerate(json.loads(res.stdout).get("chapters", []), 1):
                     segs.append((float(ch["start_time"]), float(ch["end_time"]), f"{i:02d} - {ch.get('tags', {}).get('title', f'Piste {i:02d}')}", True))
@@ -3379,7 +3728,10 @@ class ConcertSplitterWindow(Gtk.Window):
                 th = int(analysis_settings["silence_threshold"])
                 du = analysis_settings["silence_duration"]
                 mt = float(analysis_settings["minimum_track_duration"])
-                self.set_progress(pulse=True, status="Détection des silences...")
+                self.set_progress(
+                    pulse=True,
+                    status="Détection des silences et chapitres...",
+                )
                 p_sil = subprocess.Popen(
                     [ffm, "-i", tf, "-af", f"silencedetect=noise={th}dB:d={du}", "-f", "null", "-"],
                     stderr=subprocess.PIPE,
