@@ -1,11 +1,11 @@
 <div align="center">
   <img src="concertsplitter.png" alt="Logo ConcertSplitter" width="96" height="96">
-  <h1>🎵 ConcertSplitter v2.8.0</h1>
+  <h1>🎵 ConcertSplitter v3.0.0</h1>
   <p>Application de bureau Linux (GTK 3) au design moderne avec onde sonore interactive pour télécharger des concerts en replay et les découper automatiquement ou manuellement en pistes audio avec pochette et métadonnées.</p>
 </div>
 
 <p align="center">
-  <img src="screenshot.png" alt="Aperçu de ConcertSplitter v2.8.0" width="850">
+  <img src="screenshot.png" alt="Aperçu de ConcertSplitter v3.0.0" width="850">
 </p>
 
 ## 💡 Pourquoi ConcertSplitter ?
@@ -49,6 +49,8 @@ Transformer un concert ou une émission musicale diffusée en replay (Arte Conce
 
   - Modification directe des horaires (`Début` / `Fin`) par double-clic (`MM:SS` ou `HH:MM:SS`) ou via les boutons **`-1s` / `+1s`**.
 
+  - Raccourcis de calage rapide **`I` / `O`** (*In* / *Out*) pour ajuster instantanément le début ou la fin de la piste sélectionnée à la position du curseur, avec butée anti-chevauchement.
+
   - Outil **`✂️ Scinder`** avec curseur visuel, réglage par glissière et pré-écoute **Avant / Après (5 s)**.
 
   - Pré-écoute du **début (8 s)**, de la **fin (5 s)** ou lecture continue depuis le dernier emplacement cliqué, avec curseur de lecture animé. La touche `T` joue les dernières secondes d'une piste puis le début de la suivante.
@@ -60,6 +62,10 @@ Transformer un concert ou une émission musicale diffusée en replay (Arte Conce
   - Pré-écoutes protégées contre les chevauchements ; la lecture continue utilise le streaming audio sans créer de gros fichier temporaire.
 
   - Les champs Artiste, Album et Année sont pré-remplis à partir du nom du fichier, du titre vidéo ou des métadonnées yt-dlp lorsqu'elles sont disponibles.
+
+- **Rognage automatique des intros et applaudissements :** Depuis le menu contextuel (clic droit sur le tableau des pistes), rognez les pistes sélectionnées, y compris en sélection multiple. Les transitions sonores sont détectées avec une marge de respiration de `0,3 s`.
+
+- **Menu principal (`⋮`) dans la barre de titre :** Accès à la fenêtre complète des **Raccourcis clavier (`Ctrl + ?`)**, au dépôt GitHub et à la fenêtre *À propos*.
 
 - **Pochette d'album (1:1) :** Récupération automatique de la vignette vidéo, recherche iTunes, accès à Google Images, collage multiple depuis le presse-papiers ou sélection d'un fichier local. Les miniatures restent dans la galerie de recherche et l'aperçu se recadre par glisser-déposer et à la molette avant l'application.
 
@@ -83,8 +89,8 @@ Transformer un concert ou une émission musicale diffusée en replay (Arte Conce
   * **Fedora** 40 ou plus récent / **Arch Linux**
 
 ### Étapes d'installation
-1. Téléchargez le fichier **`ConcertSplitter-2.8.0-x86_64.AppImage`** (~34 Mo) dans l'onglet **[Releases](../../releases)**.
-2. Faites un clic droit sur le fichier > **Propriétés** > **Permissions** > cochez **Autoriser l'exécution du fichier comme un programme** (ou via le terminal : `chmod +x ConcertSplitter-2.8.0-x86_64.AppImage`).
+1. Téléchargez le fichier **`ConcertSplitter-3.0.0-x86_64.AppImage`** (~34 Mo) dans l'onglet **[Releases](../../releases)**.
+2. Faites un clic droit sur le fichier > **Propriétés** > **Permissions** > cochez **Autoriser l'exécution du fichier comme un programme** (ou via le terminal : `chmod +x ConcertSplitter-3.0.0-x86_64.AppImage`).
 3. Double-cliquez sur le fichier pour lancer l'application.
 
 ## 🛠️ Compiler soi-même l'AppImage
@@ -112,5 +118,5 @@ chmod +x build_appimage.sh
 
 ## Crédits & Développement
 
-La conception, le code et la documentation de ConcertSplitter ont été réalisés avec l'assistance de Google Gemini et de GitHub Copilot.
+Créé par **Phigen**, avec l'assistance de Google Gemini et de GitHub Copilot.
 
