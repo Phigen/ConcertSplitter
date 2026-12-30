@@ -101,8 +101,17 @@ CUSTOM_CSS = b"""
 class ConcertSplitterWindow(Gtk.Window):
     def __init__(self):
         super().__init__(title=f"ConcertSplitter v{APP_VERSION}")
-        self.set_size_request(1100, 740)
-        self.set_default_size(1040, 660)
+        self.set_size_request(1060, 690)
+        default_height = 690
+        try:
+            display = Gdk.Display.get_default()
+            monitor = display.get_primary_monitor() if display is not None else None
+            workarea = monitor.get_workarea() if monitor is not None else None
+            if workarea is not None and workarea.height > 24:
+                default_height = min(760, workarea.height - 24)
+        except (AttributeError, GLib.Error, TypeError):
+            logging.debug("Impossible de détecter la zone de travail de l'écran.")
+        self.set_default_size(1040, default_height)
         self.set_position(Gtk.WindowPosition.CENTER)
         self.connect("key-press-event", self.on_window_key_press)
 
@@ -494,7 +503,7 @@ class ConcertSplitterWindow(Gtk.Window):
         sidebar_scroll.get_style_context().add_class("sidebar")
         paned.pack_start(sidebar_scroll, False, False, 0)
 
-        sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=14)
+        sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin=10)
         sidebar_scroll.add(sidebar)
 
         project_buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -518,7 +527,7 @@ class ConcertSplitterWindow(Gtk.Window):
         self.source_stack.set_transition_duration(150)
 
         # Onglet URL
-        box_url = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box_url = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self.entry_url = Gtk.Entry()
         self.entry_url.set_placeholder_text("https://arte.tv...")
         box_url.pack_start(self.entry_url, False, False, 0)
@@ -554,7 +563,7 @@ class ConcertSplitterWindow(Gtk.Window):
         box_out.pack_start(btn_browse_out, False, False, 0)
         sidebar.pack_start(box_out, False, False, 0)
 
-        sidebar.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 2)
+        sidebar.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 0)
 
         # --- 2. MÉTHODE DE DÉCOUPAGE ---
         sidebar.pack_start(self._make_section_label("2. Méthode de découpage"), False, False, 0)
@@ -567,7 +576,7 @@ class ConcertSplitterWindow(Gtk.Window):
         lbl_chap.set_opacity(0.75)
         self.mode_stack.add_titled(lbl_chap, "chapters", "Chapitres")
 
-        grid_sil = Gtk.Grid(column_spacing=8, row_spacing=6)
+        grid_sil = Gtk.Grid(column_spacing=8, row_spacing=4)
         grid_sil.attach(Gtk.Label(label="Seuil (dB) :", xalign=0), 0, 0, 1, 1)
         self.spin_thresh = Gtk.SpinButton.new_with_range(-70, -10, 1)
         self.spin_thresh.set_value(-35)
@@ -592,7 +601,7 @@ class ConcertSplitterWindow(Gtk.Window):
         sidebar.pack_start(mode_switcher, False, False, 0)
         sidebar.pack_start(self.mode_stack, False, False, 0)
 
-        sidebar.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 2)
+        sidebar.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 0)
 
         # --- 3. ALBUM & POCHETTE (1:1) ---
         sidebar.pack_start(self._make_section_label("3. Album & Pochette (1:1)"), False, False, 0)
@@ -613,7 +622,7 @@ class ConcertSplitterWindow(Gtk.Window):
         vbox_cov.pack_start(frame_img, False, False, 0)
 
         # Champs Artiste / Album / Année à droite de la pochette
-        vbox_meta = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        vbox_meta = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         hbox_album.pack_start(vbox_meta, True, True, 0)
 
         self.entry_artist = Gtk.Entry()
@@ -655,13 +664,17 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_clear_cover.connect("clicked", self.on_clear_cover_clicked)
         box_cov_btns.pack_start(self.btn_clear_cover, False, False, 0)
 
+        sidebar_spacer = Gtk.Box()
+        sidebar_spacer.set_vexpand(True)
+        sidebar.pack_start(sidebar_spacer, True, True, 0)
+
         # Bouton principal d'analyse tout en bas de la sidebar
         self.btn_analyze = Gtk.Button(label="🔍 Analyser le concert")
         self.btn_analyze.get_style_context().add_class("suggested-action")
         self.btn_analyze.get_style_context().add_class("pill-btn")
         self.btn_analyze.set_size_request(-1, 38)
         self.btn_analyze.connect("clicked", self.on_analyze_clicked)
-        sidebar.pack_end(self.btn_analyze, False, False, 4)
+        sidebar.pack_start(self.btn_analyze, False, False, 2)
 
         # =====================================================================
         # COLONNE DROITE : ESPACE D'ANALYSE, ÉDITION ET EXPORTATION
@@ -3060,7 +3073,9 @@ class ConcertSplitterWindow(Gtk.Window):
             if not math.isfinite(duration) or duration <= 0:
                 raise ValueError("La durée du fichier audio source est invalide.")
             self.total_duration = duration
+            self.set_progress(pulse=True, status="Génération de l'onde sonore...")
             waveform_peaks = self.compute_waveform(ffmpeg_bin, project["source_file"], num_bins=12000)
+            self.set_progress(pulse=False)
             if not waveform_peaks:
                 raise RuntimeError("Impossible de générer l'onde sonore depuis le fichier audio source.")
             adjusted_segments = []
