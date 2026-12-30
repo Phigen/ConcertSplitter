@@ -171,6 +171,8 @@ class ConcertSplitterWindow(Gtk.Window):
         self.cached_downloaded_file = None
         self.cached_video_info = None
         self._restoring_project_data = False
+        self._last_analyzed_source = None
+        self._autosave_session_restored = False
         self.default_year = str(datetime.date.today().year)
         self._autosave_path = os.path.join(
             os.path.expanduser("~"),
@@ -2984,6 +2986,18 @@ class ConcertSplitterWindow(Gtk.Window):
         if not (cover_path and os.path.isfile(cover_path)):
             cover_path = project["cover_path"]
         self.current_cover_path = None
+        self._last_analyzed_source = (
+            None
+            if loaded_project_path == os.path.abspath(self._autosave_path)
+            else self._source_identity(
+                project["source_mode"],
+                project["source_url"],
+                project["source_file"],
+            )
+        )
+        self._autosave_session_restored = (
+            loaded_project_path == os.path.abspath(self._autosave_path)
+        )
         self._apply_cover_preview(
             cover_path if cover_path and os.path.isfile(cover_path) else None
         )
@@ -3648,6 +3662,16 @@ class ConcertSplitterWindow(Gtk.Window):
         elif not self._autosave_suspended and self.current_target_file:
             self._clear_autosave_file()
 
+    def _source_identity(self, source_mode, source_url, source_file):
+        source = source_url.strip() if source_mode == "url" else source_file.strip()
+        if not source:
+            return None
+        if source_mode != "url":
+            source = os.path.normcase(
+                os.path.abspath(os.path.expanduser(source))
+            )
+        return source_mode, source
+
     def on_analyze_clicked(self, widget):
         if self.btn_analyze.get_label().startswith("⏹"):
             self.cancel_requested = True
@@ -3669,10 +3693,36 @@ class ConcertSplitterWindow(Gtk.Window):
         self.wave_zoom_mode = False
         self.dragging_edge = None
         self.hover_edge = None
+        source_mode = self.source_stack.get_visible_child_name()
+        source_url = self.entry_url.get_text().strip()
+        source_file = self.entry_file.get_text().strip()
+        source_identity = self._source_identity(
+            source_mode, source_url, source_file
+        )
+        source_changed = (
+            source_identity is not None
+            and (
+                source_identity != self._last_analyzed_source
+                or self._autosave_session_restored
+            )
+        )
+        if source_changed:
+            self.entry_artist.set_text("")
+            self.entry_album.set_text("")
+            self._year_manually_modified = False
+            self._setting_year_programmatically = True
+            try:
+                self.entry_year.set_text(self.default_year)
+            finally:
+                self._setting_year_programmatically = False
+            self.update_cover_preview(None)
+            self._autosave_session_restored = False
         analysis_settings = {
-            "source_mode": self.source_stack.get_visible_child_name(),
-            "source_url": self.entry_url.get_text().strip(),
-            "source_file": self.entry_file.get_text().strip(),
+            "source_mode": source_mode,
+            "source_url": source_url,
+            "source_file": source_file,
+            "source_identity": source_identity,
+            "source_changed": source_changed,
             "analysis_mode": self.mode_stack.get_visible_child_name(),
             "silence_threshold": self.spin_thresh.get_value(),
             "silence_duration": self.spin_dur.get_value(),
@@ -3699,7 +3749,7 @@ class ConcertSplitterWindow(Gtk.Window):
                 video_info = self.cached_video_info
             else:
                 tf = analysis_settings["source_file"]
-            if self.current_target_file != tf:
+            if analysis_settings["source_changed"] or self.current_target_file != tf:
                 self.current_project_path = None
                 self.auto_fill_metadata(tf, video_info)
             self.current_target_file = tf
@@ -3765,6 +3815,8 @@ class ConcertSplitterWindow(Gtk.Window):
             GLib.idle_add(self.refresh_waveform_image)
             self.detected_segments = segs
             GLib.idle_add(self._populate_tree, segs, tdur)
+            if analysis_settings["source_identity"] is not None:
+                self._last_analyzed_source = analysis_settings["source_identity"]
             self.set_progress(1.0, f"Prêt : {len(segs)} pistes détectées.", False)
         except InterruptedError:
             self.set_progress(0.0, "Analyse interrompue.", False)
