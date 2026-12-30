@@ -35,6 +35,7 @@ import tarfile
 import tempfile
 import time
 import threading
+import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
@@ -82,6 +83,63 @@ class _EmbeddedPageParser(HTMLParser):
         return self.og_title or " ".join(
             "".join(self._title_parts).split()
         ) or None
+
+
+class _SetlistFmDocumentParser(HTMLParser):
+    _VOID_TAGS = {
+        "area", "base", "br", "col", "embed", "hr", "img", "input",
+        "link", "meta", "param", "source", "track", "wbr",
+    }
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.root = {"tag": "document", "attrs": {}, "children": []}
+        self._stack = [self.root]
+
+    def handle_starttag(self, tag, attrs):
+        self._append_node(tag, attrs, push=tag.lower() not in self._VOID_TAGS)
+
+    def handle_startendtag(self, tag, attrs):
+        self._append_node(tag, attrs, push=False)
+
+    def _append_node(self, tag, attrs, push):
+        node = {
+            "tag": tag.lower(),
+            "attrs": dict(attrs),
+            "children": [],
+        }
+        self._stack[-1]["children"].append(node)
+        if push:
+            self._stack.append(node)
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        for index in range(len(self._stack) - 1, 0, -1):
+            if self._stack[index]["tag"] == tag:
+                del self._stack[index:]
+                return
+
+    def handle_data(self, data):
+        self._stack[-1]["children"].append(data)
+
+    def iter_nodes(self, node=None, ancestors=()):
+        node = self.root if node is None else node
+        for child in node["children"]:
+            if isinstance(child, dict):
+                yield child, ancestors
+                yield from self.iter_nodes(child, ancestors + (child,))
+
+    def node_text(self, node, ignored_classes=()):
+        attrs = node.get("attrs", {})
+        classes = {name.lower() for name in attrs.get("class", "").split()}
+        if classes.intersection(ignored_classes):
+            return ""
+        return " ".join(
+            child
+            if isinstance(child, str)
+            else self.node_text(child, ignored_classes)
+            for child in node["children"]
+        )
 
 
 CUSTOM_CSS = b"""
@@ -2392,20 +2450,329 @@ class ConcertSplitterWindow(Gtk.Window):
         )
         line = re.sub(r"\b\d+:\d{2}(?::\d{2})?\b", "", line)
         line = re.sub(
+            r"\s*(?:[-–—|:]\s*)?play video\s*$",
+            "",
+            line,
+            flags=re.IGNORECASE,
+        )
+        line = re.sub(
             r"\s*[\[(]\s*(?:official\s+video|hd|live)\s*[\])]",
             "",
             line,
             flags=re.IGNORECASE,
         )
         line = re.sub(r"\bsong\s+played\s+from\s+tape\b", "", line, flags=re.IGNORECASE)
-        return re.sub(r"[\s\-–—|:]+$", "", line).strip(" \t-–—|:")
+        title = re.sub(r"[\s\-–—|:]+$", "", line).strip(" \t-–—|:")
+        if title.casefold() in {
+            "play video",
+            "play",
+            "view more set times",
+            "share setlist",
+            "edit setlist",
+            "setlist",
+        }:
+            return ""
+        return title
+
+    def _fetch_setlist_fm_page(self, url):
+        request = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": (
+                    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                ),
+                "Accept": "text/html,application/xhtml+xml",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=10) as response:
+            page_bytes = response.read()
+            charset = response.headers.get_content_charset() or "utf-8"
+        try:
+            return page_bytes.decode(charset, errors="replace")
+        except LookupError:
+            return page_bytes.decode("utf-8", errors="replace")
+
+    @staticmethod
+    def _format_setlist_fm_date(value):
+        value = " ".join(value.split())
+        if not value:
+            return ""
+        try:
+            parsed = datetime.datetime.fromisoformat(
+                value.replace("Z", "+00:00")
+            )
+            return parsed.strftime("%d/%m/%Y")
+        except ValueError:
+            pass
+        for date_format in (
+            "%d/%m/%Y",
+            "%d %b %Y",
+            "%d %B %Y",
+            "%a, %d %b %Y",
+            "%B %d, %Y",
+            "%b %d, %Y",
+            "%B %d %Y",
+            "%b %d %Y",
+        ):
+            try:
+                return datetime.datetime.strptime(value, date_format).strftime(
+                    "%d/%m/%Y"
+                )
+            except ValueError:
+                continue
+        return value
+
+    def _parse_setlist_fm_search_results(self, page_html):
+        parser = _SetlistFmDocumentParser()
+        parser.feed(page_html)
+        results = []
+        seen_urls = set()
+        date_pattern = re.compile(
+            r"\b\d{4}-\d{2}-\d{2}\b"
+            r"|\b\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]+\s+\d{4}\b"
+            r"|\b[A-Za-z]+\s+\d{1,2},?\s+\d{4}\b",
+            re.IGNORECASE,
+        )
+        ignored_classes = {
+            "comment",
+            "songcomment",
+            "songinfo",
+            "setlistcomment",
+            "setlistinfo",
+        }
+
+        for node, ancestors in parser.iter_nodes():
+            if node["tag"] != "a":
+                continue
+            href = node["attrs"].get("href", "").strip()
+            if not href:
+                continue
+            setlist_url = urllib.parse.urljoin("https://setlist.fm", href)
+            parsed_url = urllib.parse.urlsplit(setlist_url)
+            if (
+                parsed_url.hostname is None
+                or not (
+                    parsed_url.hostname.lower() == "setlist.fm"
+                    or parsed_url.hostname.lower().endswith(".setlist.fm")
+                )
+                or not parsed_url.path.startswith("/setlist/")
+            ):
+                continue
+            setlist_url = urllib.parse.urlunsplit(
+                (
+                    parsed_url.scheme,
+                    parsed_url.netloc,
+                    parsed_url.path,
+                    "",
+                    "",
+                )
+            )
+            if setlist_url in seen_urls:
+                continue
+
+            anchor_text = " ".join(parser.node_text(node).split())
+            row = node
+            for ancestor in reversed(ancestors):
+                classes = ancestor["attrs"].get("class", "").lower().split()
+                if (
+                    any("setlistpreview" in name for name in classes)
+                    or ancestor["tag"] == "article"
+                    or (
+                        ancestor["tag"] == "li"
+                        and len(parser.node_text(ancestor)) < 1000
+                    )
+                ):
+                    row = ancestor
+                    break
+            if row is node and ancestors:
+                row = ancestors[-1]
+
+            row_text = " ".join(
+                parser.node_text(row, ignored_classes).split()
+            )
+            descendants = [
+                (child, parents)
+                for child, parents in parser.iter_nodes(row)
+            ]
+            venue = ""
+            artist = ""
+            raw_date = ""
+            song_count = None
+            for child, _ in descendants:
+                attrs = child["attrs"]
+                classes = attrs.get("class", "").lower().split()
+                child_text = " ".join(
+                    parser.node_text(child, ignored_classes).split()
+                )
+                child_url = urllib.parse.urlsplit(
+                    urllib.parse.urljoin(
+                        "https://www.setlist.fm/",
+                        attrs.get("href", ""),
+                    )
+                )
+                if (
+                    child["tag"] == "a"
+                    and child_url.path.startswith(("/venue/", "/festival/"))
+                    and child_text
+                    and not venue
+                ):
+                    venue = child_text
+                if (
+                    any(name in classes for name in ("artistname", "bandname"))
+                    and child_text
+                    and not artist
+                ):
+                    artist = child_text
+                if child["tag"] == "time" and not raw_date:
+                    raw_date = attrs.get("datetime", "") or child_text
+                if (
+                    any("date" in name.lower() for name in classes)
+                    and child_text
+                    and not raw_date
+                ):
+                    raw_date = attrs.get("datetime", "") or child_text
+                if any("songcount" in name.lower() for name in classes):
+                    count_match = re.search(r"\d+", child_text)
+                    if count_match:
+                        song_count = int(count_match.group())
+
+            if song_count is None:
+                song_count = sum(
+                    1
+                    for child, _ in descendants
+                    if "songlabel"
+                    in {
+                        name.lower()
+                        for name in child["attrs"].get("class", "").split()
+                    }
+                    and parser.node_text(child, ignored_classes).strip()
+                ) or None
+
+            if not raw_date:
+                date_match = date_pattern.search(row_text)
+                if date_match:
+                    raw_date = date_match.group()
+            date_label = self._format_setlist_fm_date(raw_date)
+            if not venue:
+                venue_match = re.search(
+                    r"\bat\s+(.+?)(?=,\s*(?:\d{1,2}\s+)?[A-Za-z]+\s+\d{4}\b|$)",
+                    anchor_text,
+                    re.IGNORECASE,
+                )
+                if venue_match:
+                    venue = venue_match.group(1).strip(" ,—-")
+            if not artist:
+                artist_match = re.split(
+                    r"\s+(?:setlist|set\s+list)\b",
+                    anchor_text,
+                    maxsplit=1,
+                    flags=re.IGNORECASE,
+                )
+                artist = artist_match[0].strip() if artist_match else ""
+            if song_count is None:
+                count_match = re.search(
+                    r"\b(\d+)\s+(?:songs?|tracks?|titres)\b",
+                    row_text,
+                    re.IGNORECASE,
+                )
+                if count_match:
+                    song_count = int(count_match.group(1))
+
+            location = venue or artist or anchor_text or "Concert"
+            label = f"{date_label} — {location}" if date_label else location
+            if song_count is not None:
+                label += f" ({song_count} titres)"
+            results.append((setlist_url, label))
+            seen_urls.add(setlist_url)
+            if len(results) >= 10:
+                break
+        return results
+
+    def _parse_setlist_fm_songs(self, page_html):
+        parser = _SetlistFmDocumentParser()
+        parser.feed(page_html)
+        songs = []
+        ignored_classes = {
+            "comment",
+            "songcomment",
+            "songinfo",
+            "setlistcomment",
+            "setlistinfo",
+            "playvideo",
+            "play-video",
+            "playvideobutton",
+        }
+
+        def append_song(raw_title):
+            title = self._clean_tracklist_title(
+                " ".join(raw_title.split())
+            )
+            title = re.sub(
+                r"\s*[\[(]\s*(?:taped|snippet|partial|technical comment)"
+                r"[^\])]*[\])]\s*$",
+                "",
+                title,
+                flags=re.IGNORECASE,
+            ).strip()
+            if not title or re.fullmatch(
+                r"encore(?:\s+\d+)?", title, re.IGNORECASE
+            ):
+                return
+            if re.match(
+                r"^(?:taped|snippet|partial|technical comment|comment)\b",
+                title,
+                re.IGNORECASE,
+            ):
+                return
+            songs.append(title)
+
+        for node, ancestors in parser.iter_nodes():
+            classes = set(node["attrs"].get("class", "").lower().split())
+            if "songlabel" not in classes:
+                continue
+            if any(
+                "songlabel" in ancestor["attrs"].get("class", "").lower().split()
+                for ancestor in ancestors
+            ):
+                continue
+            append_song(parser.node_text(node, ignored_classes))
+
+        if not songs:
+            list_item_classes = {
+                "song",
+                "songitem",
+                "song-list-item",
+                "setlistsong",
+                "setlistsongitem",
+                "setlistlistitem",
+            }
+            for node, _ in parser.iter_nodes():
+                classes = {
+                    name.lower()
+                    for name in node["attrs"].get("class", "").split()
+                }
+                if (
+                    node["tag"] in {"li", "div"}
+                    and (
+                        classes.intersection(list_item_classes)
+                        or any(
+                            name.startswith(
+                                ("songitem", "setlistlistitem", "setlistsong")
+                            )
+                            for name in classes
+                        )
+                    )
+                ):
+                    append_song(parser.node_text(node, ignored_classes))
+        return songs
 
     def on_paste_list_clicked(self, widget):
         if not self.detected_segments:
             return
         dialog = Gtk.Dialog(title="Coller une liste de titres (Tracklist)", transient_for=self, flags=0)
         dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, "Appliquer", Gtk.ResponseType.OK)
-        dialog.set_default_size(450, 350)
+        dialog.set_default_size(560, 440)
         box = dialog.get_content_area()
         box.set_spacing(8)
         box.set_border_width(12)
@@ -2421,13 +2788,197 @@ class ConcertSplitterWindow(Gtk.Window):
             False,
             0,
         )
+
+        artist = self.entry_artist.get_text().strip()
+        year = self.entry_year.get_text().strip()
+        album = self.entry_album.get_text().strip()
+        default_query = (
+            f"{artist} {year}".strip()
+            if year
+            else f"{artist} {album}".strip()
+        )
+        search_entry = Gtk.Entry()
+        search_entry.set_text(default_query)
+        search_entry.set_placeholder_text(
+            "Artiste, lieu ou année (ex. Gregory Porter 2026)..."
+        )
+        search_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        search_row.pack_start(search_entry, True, True, 0)
+        search_button = Gtk.Button(label="🔍 Chercher")
+        search_button.get_style_context().add_class("suggested-action")
+        search_row.pack_start(search_button, False, False, 0)
+        browser_button = Gtk.Button(label="Setlist.fm ↗")
+        search_row.pack_start(browser_button, False, False, 0)
+        box.pack_start(search_row, False, False, 0)
+
+        results_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        results_combo = Gtk.ComboBoxText()
+        results_combo.set_hexpand(True)
+        results_combo.set_no_show_all(True)
+        results_row.pack_start(results_combo, True, True, 0)
+        status_label = Gtk.Label(label="", xalign=0)
+        status_label.set_ellipsize(Pango.EllipsizeMode.END)
+        results_row.pack_start(status_label, True, True, 0)
+        box.pack_start(results_row, False, False, 0)
+
+        async_state = {
+            "closed": False,
+            "search_generation": 0,
+            "load_generation": 0,
+        }
+
+        def make_search_url(query):
+            return (
+                "https://www.setlist.fm/search?query="
+                + urllib.parse.quote_plus(query)
+            )
+
+        def show_search_results(generation, results, message):
+            if (
+                async_state["closed"]
+                or generation != async_state["search_generation"]
+            ):
+                return False
+            search_button.set_sensitive(True)
+            results_combo.remove_all()
+            if results:
+                results_combo.set_no_show_all(False)
+                for setlist_url, label in results:
+                    results_combo.append(setlist_url, label)
+                results_combo.show()
+                status_label.set_text(
+                    f"{len(results)} concert(s) trouvé(s). Sélectionnez-en un."
+                )
+            else:
+                results_combo.set_no_show_all(True)
+                results_combo.hide()
+                status_label.set_text(message)
+            return False
+
+        def search_setlists(_widget=None):
+            query = search_entry.get_text().strip()
+            if not query:
+                status_label.set_text("Saisissez un artiste, un lieu ou une année.")
+                return
+            async_state["search_generation"] += 1
+            generation = async_state["search_generation"]
+            async_state["load_generation"] += 1
+            results_combo.remove_all()
+            results_combo.hide()
+            results_combo.set_no_show_all(True)
+            status_label.set_text("Recherche de concerts sur Setlist.fm…")
+            search_button.set_sensitive(False)
+            search_url = make_search_url(query)
+
+            def search_worker():
+                results = []
+                message = (
+                    "Aucun résultat exploitable. Cliquez sur « Setlist.fm ↗ » "
+                    "pour ouvrir la recherche et coller la liste manuellement."
+                )
+                try:
+                    page_html = self._fetch_setlist_fm_page(search_url)
+                    results = self._parse_setlist_fm_search_results(page_html)
+                except urllib.error.HTTPError as error:
+                    if error.code in (403, 429):
+                        message = (
+                            f"Setlist.fm refuse la recherche (HTTP {error.code}). "
+                            "Cliquez sur « Setlist.fm ↗ » pour continuer dans "
+                            "votre navigateur."
+                        )
+                    else:
+                        message = (
+                            f"Recherche Setlist.fm impossible (HTTP {error.code}). "
+                            "Cliquez sur « Setlist.fm ↗ » pour continuer dans "
+                            "votre navigateur."
+                        )
+                except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
+                    message = (
+                        f"Recherche Setlist.fm impossible : {error}. Cliquez sur "
+                        "« Setlist.fm ↗ » pour continuer dans votre navigateur."
+                    )
+                GLib.idle_add(
+                    show_search_results, generation, results, message
+                )
+
+            threading.Thread(target=search_worker, daemon=True).start()
+
+        def on_result_selected(combo):
+            setlist_url = combo.get_active_id()
+            if not setlist_url:
+                return
+            async_state["load_generation"] += 1
+            generation = async_state["load_generation"]
+            status_label.set_text("Chargement de la setlist…")
+
+            def apply_setlist(titles, error_message):
+                if (
+                    async_state["closed"]
+                    or generation != async_state["load_generation"]
+                    or combo.get_active_id() != setlist_url
+                ):
+                    return False
+                if titles:
+                    textview.get_buffer().set_text("\n".join(titles))
+                    status_label.set_text(
+                        f"{len(titles)} titre(s) chargé(s) dans la liste."
+                    )
+                else:
+                    status_label.set_text(error_message)
+                return False
+
+            def load_worker():
+                titles = []
+                error_message = (
+                    "Aucun titre exploitable. Cliquez sur « Setlist.fm ↗ » "
+                    "pour ouvrir la setlist et coller les titres manuellement."
+                )
+                try:
+                    page_html = self._fetch_setlist_fm_page(setlist_url)
+                    titles = self._parse_setlist_fm_songs(page_html)
+                except urllib.error.HTTPError as error:
+                    if error.code in (403, 429):
+                        error_message = (
+                            f"Setlist.fm refuse le chargement (HTTP {error.code}). "
+                            "Ouvrez la setlist avec « Setlist.fm ↗ » et collez "
+                            "les titres manuellement."
+                        )
+                    else:
+                        error_message = (
+                            f"Chargement Setlist.fm impossible (HTTP {error.code}). "
+                            "Ouvrez la setlist dans votre navigateur et collez "
+                            "les titres manuellement."
+                        )
+                except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
+                    error_message = (
+                        f"Chargement Setlist.fm impossible : {error}. Ouvrez la "
+                        "setlist dans votre navigateur et collez les titres."
+                    )
+                GLib.idle_add(apply_setlist, titles, error_message)
+
+            threading.Thread(target=load_worker, daemon=True).start()
+
+        search_button.connect("clicked", search_setlists)
+        search_entry.connect("activate", search_setlists)
+        browser_button.connect(
+            "clicked",
+            lambda _button: webbrowser.open(
+                make_search_url(search_entry.get_text().strip())
+            ),
+        )
+        results_combo.connect("changed", on_result_selected)
+
         scrolled = Gtk.ScrolledWindow()
         scrolled.set_shadow_type(Gtk.ShadowType.IN)
         box.pack_start(scrolled, True, True, 0)
         textview = Gtk.TextView()
         scrolled.add(textview)
         dialog.show_all()
-        if dialog.run() == Gtk.ResponseType.OK:
+        response = dialog.run()
+        async_state["closed"] = True
+        async_state["search_generation"] += 1
+        async_state["load_generation"] += 1
+        if response == Gtk.ResponseType.OK:
             buf = textview.get_buffer()
             raw = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
             timestamp_pattern = re.compile(
