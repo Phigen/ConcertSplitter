@@ -19,6 +19,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -75,6 +76,7 @@ class ConcertSplitterWindow(Gtk.Window):
 
         # Barre d'en-tête unifiée style macOS
         header = Gtk.HeaderBar()
+        self.header_bar = header
         header.set_show_close_button(True)
         header.props.title = f"ConcertSplitter v{APP_VERSION}"
         header.props.subtitle = "Studio de découpage et d'extraction de concerts"
@@ -86,7 +88,23 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_update_yt.hide()
         self.btn_update_yt.connect("clicked", self.on_update_ytdlp_clicked)
         header.pack_end(self.btn_update_yt)
+
+        self.btn_add_desktop_entry = Gtk.Button(label="📌 Menu")
+        self.btn_add_desktop_entry.set_tooltip_text(
+            "Ajouter ou mettre à jour le raccourci dans le menu des applications Linux"
+        )
+        self.btn_add_desktop_entry.set_relief(Gtk.ReliefStyle.NONE)
+        self.btn_add_desktop_entry.connect(
+            "clicked", self.on_add_desktop_entry_clicked
+        )
         self.set_titlebar(header)
+        settings = Gtk.Settings.get_default()
+        if settings is not None:
+            settings.connect(
+                "notify::gtk-decoration-layout",
+                self._on_decoration_layout_changed,
+            )
+        self._position_desktop_button()
 
         base_dir = os.path.dirname(os.path.abspath(__file__))
         for icon_candidate in [
@@ -435,7 +453,6 @@ class ConcertSplitterWindow(Gtk.Window):
         sidebar_scroll.add(sidebar)
 
         project_buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        project_buttons.set_homogeneous(True)
         sidebar.pack_start(project_buttons, False, False, 0)
 
         self.btn_open_project = Gtk.Button(label="📂 Ouvrir projet")
@@ -2958,6 +2975,126 @@ class ConcertSplitterWindow(Gtk.Window):
 
     def show_error(self, msg):
         GLib.idle_add(self._dlg, Gtk.MessageType.ERROR, "Erreur", msg)
+
+    def _position_desktop_button(self):
+        settings = Gtk.Settings.get_default()
+        layout = (
+            settings.get_property("gtk-decoration-layout")
+            if settings is not None
+            else None
+        )
+        if not layout:
+            layout = self.header_bar.get_decoration_layout()
+        layout = layout or ""
+        _, separator, right_layout = layout.partition(":")
+        window_buttons_on_right = layout.startswith(":") or (
+            bool(separator)
+            and any(
+                button in {item.strip() for item in right_layout.split(",")}
+                for button in ("close", "maximize", "minimize")
+            )
+        )
+
+        if self.btn_add_desktop_entry.get_parent() is self.header_bar:
+            self.header_bar.remove(self.btn_add_desktop_entry)
+        if window_buttons_on_right:
+            self.header_bar.pack_start(self.btn_add_desktop_entry)
+        else:
+            self.header_bar.pack_end(self.btn_add_desktop_entry)
+        self.btn_add_desktop_entry.show()
+
+    def _on_decoration_layout_changed(self, _settings, _property):
+        self._position_desktop_button()
+
+    def _desktop_exec_argument(self, value):
+        escaped = value.replace("%", "%%")
+        for character in ('\\', '"', '$', '`'):
+            escaped = escaped.replace(character, f"\\{character}")
+        return f'"{escaped}"'
+
+    def on_add_desktop_entry_clicked(self, _widget):
+        if platform.system() != "Linux":
+            self.show_error("L'ajout au menu des applications est disponible sous Linux.")
+            return
+
+        appimage_path = os.environ.get("APPIMAGE")
+        if appimage_path:
+            executable_args = [
+                os.path.abspath(os.path.expanduser(appimage_path))
+            ]
+        elif getattr(sys, "frozen", False):
+            executable_args = [os.path.abspath(sys.executable)]
+        else:
+            executable_args = [
+                os.path.abspath(sys.executable),
+                os.path.abspath(__file__),
+            ]
+        if not os.path.isfile(executable_args[0]) or not os.access(
+            executable_args[0], os.X_OK
+        ):
+            self.show_error(
+                f"L'exécutable ConcertSplitter est introuvable ou non exécutable :\n"
+                f"{executable_args[0]}"
+            )
+            return
+
+        base_dir = os.path.dirname(os.path.abspath(__file__))
+        icon_candidates = [
+            os.path.join(base_dir, "concertsplitter.png"),
+            os.path.join(os.environ.get("APPDIR", ""), "concertsplitter.png"),
+            "concertsplitter.png",
+        ]
+        icon_source = next(
+            (path for path in icon_candidates if os.path.isfile(path)),
+            None,
+        )
+        if icon_source is None:
+            self.show_error(
+                "Impossible de trouver l'icône concertsplitter.png nécessaire "
+                "à la création du raccourci."
+            )
+            return
+
+        share_dir = os.path.join(os.path.expanduser("~"), ".local", "share")
+        icon_dir = os.path.join(share_dir, "icons")
+        applications_dir = os.path.join(share_dir, "applications")
+        icon_path = os.path.join(icon_dir, "concertsplitter.png")
+        desktop_path = os.path.join(
+            applications_dir, "concertsplitter.desktop"
+        )
+        exec_command = " ".join(
+            self._desktop_exec_argument(argument)
+            for argument in executable_args
+        )
+        desktop_entry = (
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "Name=ConcertSplitter\n"
+            "Comment=Découpeur de concerts audio et vidéo\n"
+            f"Exec={exec_command} %U\n"
+            "Icon=concertsplitter\n"
+            "Terminal=false\n"
+            "Categories=AudioVideo;Audio;AudioVideoEditing;\n"
+        )
+
+        try:
+            os.makedirs(icon_dir, exist_ok=True)
+            os.makedirs(applications_dir, exist_ok=True)
+            shutil.copy2(icon_source, icon_path)
+            with open(desktop_path, "w", encoding="utf-8") as desktop_file:
+                desktop_file.write(desktop_entry)
+        except OSError as error:
+            self.show_error(
+                f"Impossible d'ajouter le raccourci au menu des applications :\n{error}"
+            )
+            return
+
+        self._dlg(
+            Gtk.MessageType.INFO,
+            "Raccourci ajouté",
+            "ConcertSplitter est désormais disponible dans le menu « Son et vidéo ».\n\n"
+            "Vous pouvez également l'épingler au tableau de bord.",
+        )
 
     def _dlg(self, mtype, title, msg):
         d = Gtk.MessageDialog(transient_for=self, flags=0, message_type=mtype, buttons=Gtk.ButtonsType.OK, text=title)
