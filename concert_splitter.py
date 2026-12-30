@@ -973,6 +973,11 @@ class ConcertSplitterWindow(Gtk.Window):
         except InterruptedError:
             raise
         except Exception:
+            logging.warning(
+                "Impossible de générer l'onde sonore pour %s.",
+                filepath,
+                exc_info=True,
+            )
             return []
 
     def on_wave_resized(self, widget, rect):
@@ -2166,18 +2171,30 @@ class ConcertSplitterWindow(Gtk.Window):
         GLib.idle_add(self._apply_cover_preview, image_path)
 
     def _apply_cover_preview(self, image_path):
-        if image_path and os.path.isfile(image_path):
+        if image_path:
             try:
+                if not os.path.isfile(image_path):
+                    raise OSError(f"Fichier introuvable : {image_path}")
                 pb = GdkPixbuf.Pixbuf.new_from_file(image_path)
                 side = min(pb.get_width(), pb.get_height())
                 sq = pb.new_subpixbuf((pb.get_width() - side) // 2, (pb.get_height() - side) // 2, side, side)
-                self.img_cover.set_from_pixbuf(sq.scale_simple(92, 92, GdkPixbuf.InterpType.BILINEAR))
+                scaled = sq.scale_simple(
+                    92, 92, GdkPixbuf.InterpType.BILINEAR
+                )
+                if scaled is None:
+                    raise ValueError("Impossible de redimensionner l'image.")
+                self.img_cover.set_from_pixbuf(scaled)
                 self.current_cover_path = image_path
                 self.btn_clear_cover.set_sensitive(True)
                 self._schedule_autosave()
                 return
-            except Exception:
-                pass
+            except (GLib.Error, OSError, ValueError, TypeError):
+                logging.warning(
+                    "Pochette invalide ou illisible : %s",
+                    image_path,
+                    exc_info=True,
+                )
+                self.set_progress(status="Pochette invalide ou illisible")
         self.current_cover_path = None
         self.set_default_cover_icon()
         self.btn_clear_cover.set_sensitive(False)
@@ -3702,7 +3719,10 @@ class ConcertSplitterWindow(Gtk.Window):
         source_changed = (
             source_identity is not None
             and (
-                source_identity != self._last_analyzed_source
+                (
+                    self._last_analyzed_source is not None
+                    and source_identity != self._last_analyzed_source
+                )
                 or self._autosave_session_restored
             )
         )
@@ -3769,8 +3789,35 @@ class ConcertSplitterWindow(Gtk.Window):
                     pulse=True,
                     status="Détection des silences et chapitres...",
                 )
-                res = subprocess.run([ffp, "-v", "quiet", "-print_format", "json", "-show_chapters", tf], capture_output=True, text=True)
-                for i, ch in enumerate(json.loads(res.stdout).get("chapters", []), 1):
+                chapter_process = subprocess.Popen(
+                    [
+                        ffp,
+                        "-v",
+                        "quiet",
+                        "-print_format",
+                        "json",
+                        "-show_chapters",
+                        tf,
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    start_new_session=(platform.system() != "Windows"),
+                )
+                self.active_process = chapter_process
+                try:
+                    chapter_stdout, chapter_stderr = chapter_process.communicate()
+                finally:
+                    self.active_process = None
+                if self.cancel_requested:
+                    raise InterruptedError("Analyse annulée par l'utilisateur.")
+                if chapter_process.returncode != 0:
+                    detail = chapter_stderr.strip()
+                    raise RuntimeError(
+                        "Échec de la lecture des chapitres."
+                        f"{f' {detail}' if detail else ''}"
+                    )
+                for i, ch in enumerate(json.loads(chapter_stdout).get("chapters", []), 1):
                     segs.append((float(ch["start_time"]), float(ch["end_time"]), f"{i:02d} - {ch.get('tags', {}).get('title', f'Piste {i:02d}')}", True))
                 if not segs and tdur > 0:
                     segs.append((0.0, tdur, "Piste 01", True))
@@ -3817,7 +3864,12 @@ class ConcertSplitterWindow(Gtk.Window):
             GLib.idle_add(self._populate_tree, segs, tdur)
             if analysis_settings["source_identity"] is not None:
                 self._last_analyzed_source = analysis_settings["source_identity"]
-            self.set_progress(1.0, f"Prêt : {len(segs)} pistes détectées.", False)
+            final_status = (
+                "Prêt (onde sonore indisponible)"
+                if tdur > 0 and not self.waveform_peaks
+                else f"Prêt : {len(segs)} pistes détectées."
+            )
+            self.set_progress(1.0, final_status, False)
         except InterruptedError:
             self.set_progress(0.0, "Analyse interrompue.", False)
             GLib.idle_add(self.refresh_waveform_image)
