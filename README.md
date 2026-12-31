@@ -93,7 +93,7 @@ Transformer un concert ou une émission musicale diffusée en replay (Arte Conce
 Trois méthodes sont disponibles selon votre distribution Linux :
 
 ### 1. Paquet Debian / Ubuntu / Linux Mint / Zorin OS (`.deb` — recommandé)
-1. Téléchargez **`concertsplitter_3.0.0_all.deb`** depuis la page [Releases](https://github.com).
+1. Téléchargez **`concertsplitter_3.0.0_all.deb`** depuis la page [Releases](https://github.com/Phigen/ConcertSplitter/releases).
 2. Double-cliquez sur le fichier téléchargé pour l'ouvrir avec votre logithèque, ou installez-le en ligne de commande (les dépendances système sont installées automatiquement) :
    ```bash
    sudo apt install ./concertsplitter_3.0.0_all.deb
