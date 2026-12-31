@@ -19,6 +19,7 @@ MASTERING_PRESET_FILTERS = {
     MASTERING_PRESETS[0]: None,
     MASTERING_PRESETS[1]: "highpass=f=90,equalizer=f=250:t=q:w=1.2:g=-2.5,treble=g=3.8:f=3500",
     MASTERING_PRESETS[2]: "highpass=f=65,bass=g=2.8:f=95,acompressor=threshold=-19dB:ratio=3:attack=15:release=180:makeup=2.5,alimiter=limit=0.95",
+    MASTERING_PRESETS[3]: "highpass=f=55,bass=g=2.5:f=95,treble=g=3.5:f=3500,extrastereo=m=1.45,acompressor=threshold=-20dB:ratio=2.2:attack=20:release=200:makeup=2.0,alimiter=limit=0.95",
 }
 
 import array
@@ -1105,6 +1106,9 @@ class ConcertSplitterWindow(Gtk.Window):
             "Apporte de la rondeur dans les basses, homogénéise le volume et "
             "protège contre la saturation.\n"
             "Idéal pour l'écoute nomade ou en lecture aléatoire.\n\n"
+            "<b>Immersion Live</b>\n"
+            "Combine la clarté vocale et instrumentale avec un élargissement "
+            "stéréo doux (+22 %) qui ouvre la scène sans dénaturer le centre.\n\n"
             "La pré-écoute (<b>Espace / ▶ Lecture</b>) applique l'effet en temps réel."
         )
         mastering_help_label.set_line_wrap(True)
