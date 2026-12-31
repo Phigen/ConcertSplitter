@@ -166,6 +166,9 @@ CUSTOM_CSS = b"""
 }
 """
 
+GLib.set_prgname("concertsplitter")
+
+
 class ConcertSplitterWindow(Gtk.Window):
     def __init__(self):
         super().__init__(title=f"ConcertSplitter v{APP_VERSION}")
@@ -5366,16 +5369,27 @@ class ConcertSplitterWindow(Gtk.Window):
             )
         )
 
-        for button in (self.btn_add_desktop_entry, self.btn_app_menu):
-            if button.get_parent() is self.header_bar:
-                self.header_bar.remove(button)
+        is_system_install = os.path.abspath(__file__).startswith(
+            ("/usr/share/", "/usr/local/share/")
+        )
+
+        if self.btn_add_desktop_entry.get_parent() is self.header_bar:
+            self.header_bar.remove(self.btn_add_desktop_entry)
+        if not is_system_install:
             if window_buttons_on_right:
                 self.header_bar.pack_start(self.btn_add_desktop_entry)
-                self.header_bar.pack_end(self.btn_app_menu)
             else:
                 self.header_bar.pack_end(self.btn_add_desktop_entry)
-                self.header_bar.pack_start(self.btn_app_menu)
-        self.btn_add_desktop_entry.show()
+            self.btn_add_desktop_entry.show()
+        else:
+            self.btn_add_desktop_entry.hide()
+
+        if self.btn_app_menu.get_parent() is self.header_bar:
+            self.header_bar.remove(self.btn_app_menu)
+        if window_buttons_on_right:
+            self.header_bar.pack_end(self.btn_app_menu)
+        else:
+            self.header_bar.pack_start(self.btn_app_menu)
         self.btn_app_menu.show()
 
     def _on_decoration_layout_changed(self, _settings, _property):
