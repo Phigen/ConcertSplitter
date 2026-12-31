@@ -2,7 +2,7 @@
 set -e
 
 APP_NAME="ConcertSplitter"
-VERSION="3.0.0"
+VERSION="3.1.0"
 SCRIPT_PY="concert_splitter.py"
 ICON_PNG="concertsplitter.png"
 ARCH=$(uname -m)
