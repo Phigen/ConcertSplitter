@@ -1,7 +1,14 @@
-APP_VERSION = "3.0.0"
+APP_VERSION = "3.1.0"
 DIRECT_COPY_FORMAT = "Copie directe (sans perte)"
 EXPORT_FORMATS = ("mp3", "flac", "m4a", "opus", DIRECT_COPY_FORMAT)
 COVER_COMPATIBLE_FORMATS = ("mp3", "m4a", "mp4", "flac")
+BROWSER_COOKIE_CHOICES = (
+    "Accès public (par défaut)",
+    "Session Firefox (compte/privé)",
+    "Session Chrome (compte/privé)",
+    "Session Chromium (compte/privé)",
+    "Session Brave (compte/privé)",
+)
 MASTERING_PRESETS = (
     "Mastering : Original",
     "Mastering : Clarté Live",
@@ -39,6 +46,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
+import zipfile
 from html.parser import HTMLParser
 
 import gi
@@ -161,6 +169,13 @@ CUSTOM_CSS = b"""
 .pill-btn {
     border-radius: 6px;
 }
+button.url-option-button,
+combobox.url-cookie-combo {
+    font-size: 10px;
+}
+button.url-option-button {
+    padding: 2px 4px;
+}
 .shortcuts-hint {
     font-size: 11px;
 }
@@ -202,13 +217,12 @@ class ConcertSplitterWindow(Gtk.Window):
         header.props.title = f"ConcertSplitter v{APP_VERSION}"
         header.props.subtitle = "Studio de découpage et d'extraction de concerts"
 
-        self.btn_update_yt = Gtk.Button(label="🔄 Réparer le moteur vidéo")
+        self.btn_update_yt = Gtk.Button(label="🔄 Réparer")
         self.btn_update_yt.get_style_context().add_class("destructive-action")
         self.btn_update_yt.set_tooltip_text("Mettre à jour le moteur de téléchargement suite à une erreur")
         self.btn_update_yt.set_no_show_all(True)
         self.btn_update_yt.hide()
         self.btn_update_yt.connect("clicked", self.on_update_ytdlp_clicked)
-        header.pack_end(self.btn_update_yt)
 
         self.btn_add_desktop_entry = Gtk.Button(label="📌 Menu")
         self.btn_add_desktop_entry.set_tooltip_text(
@@ -364,6 +378,10 @@ class ConcertSplitterWindow(Gtk.Window):
                 "url" if self.source_stack.get_visible_child_name() == "url" else "local"
             ),
             "source_url": self.entry_url.get_text().strip(),
+            "browser_cookies": (
+                self.combo_cookies.get_active_text()
+                or BROWSER_COOKIE_CHOICES[0]
+            ),
             "output_dir": self.entry_out.get_text(),
             "metadata": {
                 "artist": self.entry_artist.get_text(),
@@ -644,10 +662,26 @@ class ConcertSplitterWindow(Gtk.Window):
         self.entry_url = Gtk.Entry()
         self.entry_url.set_placeholder_text("https://arte.tv...")
         box_url.pack_start(self.entry_url, False, False, 0)
+        url_options = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.combo_cookies = Gtk.ComboBoxText()
+        self.combo_cookies.set_name("combo_cookies")
+        self.combo_cookies.get_style_context().add_class("url-cookie-combo")
+        for choice in BROWSER_COOKIE_CHOICES:
+            self.combo_cookies.append_text(choice)
+        self.combo_cookies.set_active(0)
+        self.combo_cookies.set_tooltip_text(
+            "Utiliser la session d'un navigateur pour les concerts privés ou soumis à connexion"
+        )
+        self.combo_cookies.connect("changed", self._schedule_autosave)
+        url_options.pack_start(self.combo_cookies, False, False, 0)
+        self.btn_update_yt.get_style_context().add_class("url-option-button")
+        url_options.pack_end(self.btn_update_yt, False, False, 0)
+        box_url.pack_start(url_options, False, False, 0)
         self.source_stack.add_titled(box_url, "url", "URL Web")
 
         # Onglet Fichier local
         box_file = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        box_file.set_valign(Gtk.Align.START)
         self.entry_file = Gtk.Entry()
         self.entry_file.set_placeholder_text("Vidéo ou fichier audio...")
         box_file.pack_start(self.entry_file, True, True, 0)
@@ -5054,6 +5088,14 @@ class ConcertSplitterWindow(Gtk.Window):
         if not isinstance(source_url, str):
             raise ValueError("L'URL de la source du projet doit être du texte.")
         source_url = source_url.strip()
+        browser_cookies = project.get(
+            "browser_cookies", BROWSER_COOKIE_CHOICES[0]
+        )
+        if browser_cookies not in BROWSER_COOKIE_CHOICES:
+            raise ValueError(
+                f"Option de cookies du navigateur non prise en charge : "
+                f"{browser_cookies!r}."
+            )
 
         if "output_dir" in project:
             output_dir = project["output_dir"]
@@ -5187,6 +5229,7 @@ class ConcertSplitterWindow(Gtk.Window):
             "source_file": source_file,
             "source_mode": source_mode,
             "source_url": source_url,
+            "browser_cookies": browser_cookies,
             "output_dir": output_dir,
             "metadata": metadata,
             "cover_path": cover_path,
@@ -5209,6 +5252,7 @@ class ConcertSplitterWindow(Gtk.Window):
                         ffmpeg_bin,
                         project["source_url"],
                         update_cover=False,
+                        browser_cookies=project["browser_cookies"],
                     )
                 finally:
                     self._restoring_project_data = False
@@ -5275,6 +5319,9 @@ class ConcertSplitterWindow(Gtk.Window):
         self.cached_video_info = None
         self.entry_file.set_text(self.current_target_file)
         self.entry_url.set_text(project["source_url"])
+        self.combo_cookies.set_active(
+            BROWSER_COOKIE_CHOICES.index(project["browser_cookies"])
+        )
         self.entry_out.set_text(project["output_dir"])
         self.source_stack.set_visible_child_name(
             "url" if project["source_mode"] == "url" else "file"
@@ -5553,6 +5600,95 @@ class ConcertSplitterWindow(Gtk.Window):
         if platform.system() != "Windows":
             os.chmod(fp, os.stat(fp).st_mode | stat.S_IEXEC)
 
+    def _get_deno_path(self):
+        local_deno = os.path.join(self.app_data_dir, "deno")
+        if os.path.isfile(local_deno) and os.access(local_deno, os.X_OK):
+            return local_deno
+        return shutil.which("deno")
+
+    def _ensure_deno(self):
+        deno_path = self._get_deno_path()
+        if platform.system() != "Linux" or platform.machine().lower() not in (
+            "x86_64",
+            "amd64",
+        ):
+            return (
+                "Deno disponible"
+                if deno_path
+                else "Deno non installé sur cette plateforme"
+            )
+
+        self.set_progress(pulse=True, status="Vérification de Deno...")
+        request = urllib.request.Request(
+            "https://api.github.com/repos/denoland/deno/releases/latest",
+            headers={
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "ConcertSplitter",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=30) as response:
+            release = json.load(response)
+        latest_tag = release.get("tag_name") if isinstance(release, dict) else None
+        latest_match = (
+            re.search(r"\d+(?:\.\d+){1,2}", latest_tag)
+            if isinstance(latest_tag, str)
+            else None
+        )
+        if latest_match is None:
+            raise RuntimeError("La dernière version de Deno est introuvable.")
+        latest_version = tuple(
+            int(part) for part in latest_match.group().split(".")
+        )
+
+        if deno_path:
+            try:
+                result = subprocess.run(
+                    [deno_path, "--version"],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    timeout=10,
+                )
+                current_match = re.search(
+                    r"(?m)^deno\s+(\d+(?:\.\d+){1,2})\b",
+                    result.stdout,
+                )
+                if current_match:
+                    current_version = tuple(
+                        int(part) for part in current_match.group(1).split(".")
+                    )
+                    if current_version >= latest_version:
+                        return f"Deno déjà à jour ({current_match.group(1)})"
+            except (OSError, subprocess.SubprocessError):
+                logging.info("Deno existant inutilisable ; téléchargement d'une version à jour.")
+
+        asset_name = "deno-x86_64-unknown-linux-gnu.zip"
+        download_url = (
+            "https://github.com/denoland/deno/releases/download/"
+            f"{latest_tag}/{asset_name}"
+        )
+        self.set_progress(
+            pulse=True, status=f"Téléchargement de Deno {latest_tag}..."
+        )
+        with tempfile.TemporaryDirectory(dir=self.app_data_dir, prefix=".deno-") as temp_dir:
+            archive_path = os.path.join(temp_dir, asset_name)
+            deno_temp_path = os.path.join(temp_dir, "deno")
+            urllib.request.urlretrieve(download_url, archive_path)
+            try:
+                with zipfile.ZipFile(archive_path) as archive:
+                    with archive.open("deno") as source, open(
+                        deno_temp_path, "wb"
+                    ) as destination:
+                        shutil.copyfileobj(source, destination)
+            except (KeyError, zipfile.BadZipFile) as error:
+                raise RuntimeError(
+                    "L'archive officielle de Deno est invalide."
+                ) from error
+            self.make_executable(deno_temp_path)
+            os.replace(deno_temp_path, os.path.join(self.app_data_dir, "deno"))
+        version_text = ".".join(str(part) for part in latest_version)
+        return f"Deno mis à jour ({version_text})"
+
     def ensure_ffmpeg(self):
         if os.path.isfile(self.local_ffmpeg) and os.path.isfile(self.local_ffprobe):
             return self.local_ffmpeg, self.local_ffprobe
@@ -5595,7 +5731,12 @@ class ConcertSplitterWindow(Gtk.Window):
     def _run_update_ytdlp(self):
         try:
             self.get_ytdlp_executable(True)
-            self.set_progress(1.0, "Moteur de téléchargement mis à jour !", False)
+            deno_status = self._ensure_deno()
+            self.set_progress(
+                1.0,
+                f"Moteur yt-dlp mis à jour ; {deno_status}.",
+                False,
+            )
             GLib.idle_add(self._set_update_button_visible, False)
         except Exception as e:
             self.set_progress(0.0, "Erreur lors de la mise à jour", False)
@@ -5691,10 +5832,19 @@ class ConcertSplitterWindow(Gtk.Window):
             or (returncode == 0 and not media_files)
         )
 
-    def download_from_url(self, ytdlp_bin, ffmpeg_bin, url, update_cover=True):
+    def download_from_url(
+        self,
+        ytdlp_bin,
+        ffmpeg_bin,
+        url,
+        update_cover=True,
+        browser_cookies=BROWSER_COOKIE_CHOICES[0],
+    ):
         if self.cached_url == url and self.cached_downloaded_file and os.path.isfile(self.cached_downloaded_file):
             return self.cached_downloaded_file
         video_info = None
+        deno_path = self._get_deno_path()
+        browser_name = browser_cookies.partition(":")[2].strip().lower()
         for f in os.listdir(self.temp_dir):
             os.remove(os.path.join(self.temp_dir, f))
         self.set_progress(0.0, "Connexion à la plateforme...", pulse=True)
@@ -5720,6 +5870,10 @@ class ConcertSplitterWindow(Gtk.Window):
                 "--quiet",
                 "--no-warnings",
             ]
+            if deno_path:
+                command.extend(["--js-runtimes", f"deno:{deno_path}"])
+            if browser_name:
+                command.extend(["--cookies-from-browser", browser_name])
             if referer:
                 command.extend(["--referer", referer])
             command.append(target_url)
@@ -5749,6 +5903,10 @@ class ConcertSplitterWindow(Gtk.Window):
             self.active_process = None
             if self.cancel_requested:
                 raise InterruptedError("Analyse annulée par l'utilisateur.")
+            if process.returncode != 0:
+                self._raise_browser_cookie_error(
+                    "\n".join(output_lines), browser_cookies
+                )
             if process.returncode != 0 or found_info is None:
                 logging.debug(
                     "yt-dlp n'a pas fourni de métadonnées avant le téléchargement : %s",
@@ -5764,6 +5922,10 @@ class ConcertSplitterWindow(Gtk.Window):
                 "-f",
                 "bestaudio/best",
             ]
+            if deno_path:
+                command.extend(["--js-runtimes", f"deno:{deno_path}"])
+            if browser_name:
+                command.extend(["--cookies-from-browser", browser_name])
             if self._restoring_project_data:
                 command.append("--no-write-thumbnail")
             else:
@@ -5886,6 +6048,10 @@ class ConcertSplitterWindow(Gtk.Window):
             self.active_process = None
             if self.cancel_requested:
                 raise InterruptedError("Analyse annulée par l'utilisateur.")
+            if process.returncode != 0:
+                self._raise_browser_cookie_error(
+                    "\n".join(output_lines), browser_cookies
+                )
             return process.returncode, found_video_info, "\n".join(output_lines)
 
         def downloaded_media_files():
@@ -5973,7 +6139,7 @@ class ConcertSplitterWindow(Gtk.Window):
                 video_info["title"] = page_title
         elif returncode != 0:
             GLib.idle_add(self._set_update_button_visible, True)
-            raise RuntimeError("Échec du téléchargement.\nVérifiez le lien ou cliquez sur 'Réparer le moteur vidéo' en haut à droite.")
+            raise RuntimeError("Échec du téléchargement.\nVérifiez le lien ou cliquez sur le bouton rouge '🔄 Réparer' sous le lien.")
         elif not media_files:
             raise RuntimeError(
                 "yt-dlp n'a téléchargé aucun fichier vidéo exploitable."
@@ -5991,6 +6157,40 @@ class ConcertSplitterWindow(Gtk.Window):
         self.cached_url, self.cached_downloaded_file = url, audio_f
         self.cached_video_info = video_info
         return audio_f
+
+    def _raise_browser_cookie_error(self, output, browser_cookies):
+        if browser_cookies == BROWSER_COOKIE_CHOICES[0]:
+            return
+        normalized_output = output.lower()
+        browser_name = browser_cookies.partition(":")[2].strip().lower()
+        cookie_or_browser_error = (
+            "cookie" in normalized_output or browser_name in normalized_output
+        )
+        access_error = any(
+            message in normalized_output
+            for message in (
+                "locked",
+                "no such file",
+                "not found",
+                "could not find",
+                "couldn't find",
+                "failed to find",
+                "could not copy",
+                "permission denied",
+                "unable to open",
+                "failed to open",
+                "failed to decrypt",
+                "could not decrypt",
+            )
+        )
+        if cookie_or_browser_error and access_error:
+            browser_label = browser_cookies.partition(":")[2].strip()
+            raise RuntimeError(
+                f"Impossible d'accéder aux cookies de {browser_label}. "
+                "Vérifiez que le navigateur et son profil sont installés, "
+                "fermez complètement le navigateur s'il verrouille ses cookies, "
+                "puis réessayez."
+            )
 
     def _update_summary_label(self, segs=None, total_dur=None):
         segs = self.detected_segments if segs is None else segs
@@ -6095,6 +6295,10 @@ class ConcertSplitterWindow(Gtk.Window):
         analysis_settings = {
             "source_mode": source_mode,
             "source_url": source_url,
+            "browser_cookies": (
+                self.combo_cookies.get_active_text()
+                or BROWSER_COOKIE_CHOICES[0]
+            ),
             "source_file": source_file,
             "source_identity": source_identity,
             "source_changed": source_changed,
@@ -6120,6 +6324,7 @@ class ConcertSplitterWindow(Gtk.Window):
                     self.get_ytdlp_executable(),
                     ffm,
                     analysis_settings["source_url"],
+                    browser_cookies=analysis_settings["browser_cookies"],
                 )
                 video_info = self.cached_video_info
             else:
