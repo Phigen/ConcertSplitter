@@ -13,6 +13,7 @@ MASTERING_PRESETS = (
     "Mastering : Original",
     "Mastering : Clarté Live",
     "Mastering : Dynamique Radio",
+    "Mastering : Immersion Live",
 )
 MASTERING_PRESET_FILTERS = {
     MASTERING_PRESETS[0]: None,
