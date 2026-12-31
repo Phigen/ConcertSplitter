@@ -88,12 +88,29 @@ Transformer un concert ou une émission musicale diffusée en replay (Arte Conce
   * **Debian** 13 (Trixie) ou plus récent
   * **Fedora** 40 ou plus récent / **Arch Linux**
 
-### Étapes d'installation
-1. Téléchargez le fichier **`ConcertSplitter-3.0.0-x86_64.AppImage`** (~34 Mo) dans l'onglet **[Releases](../../releases)**.
-2. Faites un clic droit sur le fichier > **Propriétés** > **Permissions** > cochez **Autoriser l'exécution du fichier comme un programme** (ou via le terminal : `chmod +x ConcertSplitter-3.0.0-x86_64.AppImage`).
-3. Double-cliquez sur le fichier pour lancer l'application.
+## Installation
 
-## 🛠️ Compiler soi-même l'AppImage
+Trois méthodes sont disponibles selon votre distribution Linux :
+
+### 1. Paquet Debian / Ubuntu / Linux Mint / Zorin OS (`.deb` — recommandé)
+1. Téléchargez **`concertsplitter_3.0.0_all.deb`** depuis la page [Releases](https://github.com).
+2. Double-cliquez sur le fichier téléchargé pour l'ouvrir avec votre logithèque, ou installez-le en ligne de commande (les dépendances système sont installées automatiquement) :
+   ```bash
+   sudo apt install ./concertsplitter_3.0.0_all.deb
+   ```
+3. Lancez ConcertSplitter depuis le menu Son et vidéo (ou via la commande concertsplitter).
+
+### 2. Exécutable portable universel (AppImage — sans installation)
+
+1. Téléchargez ConcertSplitter-3.0.0-x86_64.AppImage depuis la page Releases.
+2. Rendez le fichier exécutable et lancez-le :
+   ```bash
+    chmod +x ConcertSplitter-3.0.0-x86_64.AppImage
+    ./ConcertSplitter-3.0.0-x86_64.AppImage
+    ```
+3. Cliquez sur le bouton 📌 Menu en haut de la fenêtre pour intégrer automatiquement l'application et son icône dans le menu de votre bureau.
+
+### 3. Depuis les sources (Python 3)
 
 Le script `build_appimage.sh` fonctionne sur toutes les distributions Linux 64 bits (y compris les versions plus anciennes comme Ubuntu 22.04 ou Linux Mint 21) à condition d'installer au préalable les bibliothèques GTK 3 et Python :
 
@@ -114,9 +131,7 @@ Lancez ensuite la compilation :
 ```bash
 chmod +x build_appimage.sh
 ./build_appimage.sh
-```
 
 ## Crédits & Développement
 
 Créé par **Phigen**, avec l'assistance de Google Gemini et de GitHub Copilot.
-
