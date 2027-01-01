@@ -1,7 +1,7 @@
 <div align="center">
   <img src="concertsplitter.png" alt="Logo ConcertSplitter" width="96" height="96">
   <h1>🎵 ConcertSplitter v3.3.0</h1>
-  <p>Application de bureau Linux (GTK 3) au design moderne avec onde sonore interactive pour télécharger des concerts en replay et les découper automatiquement ou manuellement en pistes audio avec pochette et métadonnées.</p>
+  <p>Application de bureau Linux (GTK 3) et Windows (PySide6), au design moderne avec onde sonore interactive pour télécharger des concerts en replay et les découper automatiquement ou manuellement en pistes audio avec pochette et métadonnées.</p>
 </div>
 
 <p align="center">
@@ -13,11 +13,11 @@ https://github.com/user-attachments/assets/b4f6eda7-e84f-425b-88fe-75abd2b66b31
 ## 💡 Pourquoi ConcertSplitter ?
 Transformer un concert ou une émission musicale diffusée en replay (Arte Concert, France.tv, Taratata, YouTube...) en un véritable album audio nécessite habituellement de jongler entre **3 ou 4 outils différents** : un téléchargeur vidéo, un éditeur audio comme Audacity pour repérer les silences et découper les morceaux, puis un gestionnaire de tags comme Kid3 pour nommer les pistes et ajouter la pochette.
 
-**ConcertSplitter réunit tout ce flux en une seule fenêtre native Linux :** vous collez le lien (ou ouvrez un fichier local), vous visualisez les silences et les discours sur l'onde sonore, vous ajustez ou découpez les pistes directement à la souris, vous appliquez une pochette carrée et vous obtenez un dossier prêt pour votre lecteur audio ou votre autoradio.
+**ConcertSplitter réunit tout ce flux dans une seule fenêtre native :** vous collez le lien (ou ouvrez un fichier local), vous visualisez les silences et les discours sur l'onde sonore, vous ajustez ou découpez les pistes directement à la souris, vous appliquez une pochette carrée et vous obtenez un dossier prêt pour votre lecteur audio ou votre autoradio.
 
 ## ✨ Fonctionnalités
 
-- **Interface moderne en vue scindée (Split-View) :** Panneau latéral dédié aux réglages (source URL ou fichier local, dossier de sortie, méthode de découpage, pochette, tags) et large espace de travail panoramique adaptatif dans une fenêtre native Linux.
+- **Interface moderne en vue scindée (Split-View) :** Panneau latéral dédié aux réglages (source URL ou fichier local, dossier de sortie, méthode de découpage, pochette, tags) et large espace de travail panoramique adaptatif dans une fenêtre native.
 
 - **Onde sonore haute précision & Édition directe à la souris :**
 
@@ -78,6 +78,25 @@ Transformer un concert ou une émission musicale diffusée en replay (Arte Conce
   - Les fichiers sont d'abord écrits dans un emplacement temporaire, puis publiés de manière atomique pour éviter les sorties incomplètes en cas d'erreur.
 
   - Un bouton **« Ouvrir le dossier »** permet d'accéder directement au résultat.
+
+## 🪟 Windows (PySide6)
+
+### Installation et lancement depuis les sources
+
+Avec Python installé, créez un environnement virtuel, installez les dépendances et lancez l'application :
+
+```powershell
+python -m venv .venv-win
+.\.venv-win\Scripts\Activate.ps1
+pip install -r requirements.txt
+python main.py
+```
+
+### Exécutable autonome
+
+L'exécutable Windows autonome `ConcertSplitter.exe` est construit avec PyInstaller et peut être distribué sans installation séparée de Python. Au premier lancement, ConcertSplitter télécharge automatiquement `yt-dlp`, `FFmpeg` et `Deno` lorsque nécessaire.
+
+La version Linux GTK 3 reste disponible dans `concert_splitter.py`; les méthodes d'installation Linux sont décrites ci-dessous.
 
 ## 🚀 Installation (Linux x86_64)
 

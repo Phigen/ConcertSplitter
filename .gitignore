@@ -16,3 +16,8 @@ ConcertSplitter-3.2.0-x86_64.AppImage
 README.md
 *.AppImage
 *.deb
+.venv-win/
+build/
+dist/
+*.spec
+__pycache__/
