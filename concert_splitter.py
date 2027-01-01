@@ -188,7 +188,7 @@ GLib.set_prgname("concertsplitter")
 class ConcertSplitterWindow(Gtk.Window):
     def __init__(self):
         super().__init__(title=f"ConcertSplitter v{APP_VERSION}")
-        self.set_size_request(1060, -1)
+        self.set_size_request(1060, 690)
         default_height = 690
         try:
             display = Gdk.Display.get_default()
@@ -637,7 +637,7 @@ class ConcertSplitterWindow(Gtk.Window):
         # COLONNE GAUCHE : SIDEBAR RÉGLAGES (345 px)
         # =====================================================================
         sidebar_scroll = Gtk.ScrolledWindow()
-        sidebar_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.NEVER)
+        sidebar_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         sidebar_scroll.set_size_request(345, -1)
         sidebar_scroll.get_style_context().add_class("sidebar")
         paned.pack_start(sidebar_scroll, False, False, 0)
@@ -870,7 +870,6 @@ class ConcertSplitterWindow(Gtk.Window):
         for preset in MASTERING_PRESETS:
             self.combo_mastering.append_text(preset)
         self.combo_mastering.set_active(0)
-        self.combo_mastering.set_hexpand(True)
         self.combo_mastering.set_tooltip_text(
             "Préréglage de traitement audio appliqué lors de l'extraction"
         )
@@ -944,8 +943,8 @@ class ConcertSplitterWindow(Gtk.Window):
         )
 
         sidebar_spacer = Gtk.Box()
-        sidebar_spacer.set_vexpand(True)
-        sidebar.pack_start(sidebar_spacer, True, True, 0)
+        sidebar_spacer.set_vexpand(False)
+        sidebar.pack_start(sidebar_spacer, False, False, 0)
 
         # Bouton principal d'analyse tout en bas de la sidebar
         self.btn_analyze = Gtk.Button.new_from_icon_name("system-search-symbolic", Gtk.IconSize.BUTTON)
