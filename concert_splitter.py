@@ -1160,13 +1160,16 @@ class ConcertSplitterWindow(Gtk.Window):
         end_controls.pack_start(self.btn_split, False, False, 0)
 
         shortcuts_hint = Gtk.Label(
-            label="Espace : Lecture/Stop • ←/→ : Curseur (±1s, +Shift ±0,1s) "
-            "• S : Scinder • Suppr : Supprimer • Ctrl+Z : Annuler • Ctrl+S : Sauver"
-            " • T : Transition • M : Marqueur (Ctrl+M : Découper)"
-            " • I/O : Caler début/fin"
+            label="Espace : Lecture • ←/→ : Curseur • S : Scinder • I/O : Caler • "
+            "M : Marqueur • T : Transition • Ctrl+Z : Annuler • Ctrl+? : Aide"
+        )
+        shortcuts_hint.set_tooltip_text(
+            "Espace : Lecture/Stop • ←/→ : Curseur (±1s, +Shift ±0,1s) • "
+            "S : Scinder • I/O : Caler début/fin • M : Marqueur (Ctrl+M : Découper) • "
+            "T : Transition • Suppr : Supprimer • Ctrl+Z : Annuler • Ctrl+S : Sauver"
         )
         shortcuts_hint.get_style_context().add_class("shortcuts-hint")
-        shortcuts_hint.set_xalign(0)
+        shortcuts_hint.set_xalign(0.5)
         shortcuts_hint.set_line_wrap(False)
         shortcuts_hint.set_ellipsize(Pango.EllipsizeMode.END)
         shortcuts_hint.set_hexpand(True)
