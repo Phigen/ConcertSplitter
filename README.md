@@ -81,6 +81,10 @@ Transformer un concert ou une émission musicale diffusée en replay (Arte Conce
 
 ## 🪟 Windows (PySide6)
 
+### Téléchargement direct
+
+Téléchargez l'exécutable autonome **`ConcertSplitter.exe`** depuis la page [Releases GitHub](https://github.com/Phigen/ConcertSplitter/releases). Cette version PyInstaller se lance sans installation séparée de Python.
+
 ### Installation et lancement depuis les sources
 
 Avec Python installé, créez un environnement virtuel, installez les dépendances et lancez l'application :
@@ -92,9 +96,16 @@ pip install -r requirements.txt
 python main.py
 ```
 
-### Exécutable autonome
+### Compiler l'exécutable autonome
 
-L'exécutable Windows autonome `ConcertSplitter.exe` est construit avec PyInstaller et peut être distribué sans installation séparée de Python. Au premier lancement, ConcertSplitter télécharge automatiquement `yt-dlp`, `FFmpeg` et `Deno` lorsque nécessaire.
+Installez PyInstaller, puis lancez cette commande depuis la racine du dépôt :
+
+```powershell
+pip install pyinstaller
+pyinstaller --noconfirm --clean --onefile --windowed --name="ConcertSplitter" --icon="concertsplitter.png" --add-data="concertsplitter.png;." main.py
+```
+
+Au premier lancement, ConcertSplitter télécharge automatiquement les binaires nécessaires : `yt-dlp.exe`, `FFmpeg` (`ffmpeg.exe`, `ffprobe.exe`, `ffplay.exe`) et `Deno`.
 
 La version Linux GTK 3 reste disponible dans `concert_splitter.py`; les méthodes d'installation Linux sont décrites ci-dessous.
 
