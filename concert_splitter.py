@@ -188,7 +188,7 @@ GLib.set_prgname("concertsplitter")
 class ConcertSplitterWindow(Gtk.Window):
     def __init__(self):
         super().__init__(title=f"ConcertSplitter v{APP_VERSION}")
-        self.set_size_request(1060, 690)
+        self.set_size_request(1060, -1)
         default_height = 690
         try:
             display = Gdk.Display.get_default()
@@ -218,7 +218,11 @@ class ConcertSplitterWindow(Gtk.Window):
         header.props.title = f"ConcertSplitter v{APP_VERSION}"
         header.props.subtitle = "Studio de découpage et d'extraction de concerts"
 
-        self.btn_add_desktop_entry = Gtk.Button(label="📌 Menu")
+        self.btn_add_desktop_entry = Gtk.Button.new_from_icon_name(
+            "view-pin-symbolic", Gtk.IconSize.BUTTON
+        )
+        self.btn_add_desktop_entry.set_label("Menu")
+        self.btn_add_desktop_entry.set_always_show_image(True)
         self.btn_add_desktop_entry.set_tooltip_text(
             "Ajouter ou mettre à jour le raccourci dans le menu des applications Linux"
         )
@@ -633,7 +637,7 @@ class ConcertSplitterWindow(Gtk.Window):
         # COLONNE GAUCHE : SIDEBAR RÉGLAGES (345 px)
         # =====================================================================
         sidebar_scroll = Gtk.ScrolledWindow()
-        sidebar_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sidebar_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.NEVER)
         sidebar_scroll.set_size_request(345, -1)
         sidebar_scroll.get_style_context().add_class("sidebar")
         paned.pack_start(sidebar_scroll, False, False, 0)
@@ -644,12 +648,16 @@ class ConcertSplitterWindow(Gtk.Window):
         project_buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         sidebar.pack_start(project_buttons, False, False, 0)
 
-        self.btn_open_project = Gtk.Button(label="📂 Ouvrir projet")
+        self.btn_open_project = Gtk.Button.new_from_icon_name("document-open-symbolic", Gtk.IconSize.BUTTON)
+        self.btn_open_project.set_label("Ouvrir projet")
+        self.btn_open_project.set_always_show_image(True)
         self.btn_open_project.set_tooltip_text("Ouvrir une session de travail (.csplit.json).")
         self.btn_open_project.connect("clicked", self.on_open_project_clicked)
         project_buttons.pack_start(self.btn_open_project, True, True, 0)
 
-        self.btn_save_project = Gtk.Button(label="💾 Enregistrer")
+        self.btn_save_project = Gtk.Button.new_from_icon_name("document-save-symbolic", Gtk.IconSize.BUTTON)
+        self.btn_save_project.set_label("Enregistrer")
+        self.btn_save_project.set_always_show_image(True)
         self.btn_save_project.set_tooltip_text("Enregistrer la session de travail (Ctrl+S).")
         self.btn_save_project.connect("clicked", self.on_save_project_clicked)
         project_buttons.pack_start(self.btn_save_project, True, True, 0)
@@ -666,7 +674,8 @@ class ConcertSplitterWindow(Gtk.Window):
         self.entry_url = Gtk.Entry()
         self.entry_url.set_placeholder_text("https://arte.tv...")
         box_url.pack_start(self.entry_url, True, True, 0)
-        self.btn_cookies = Gtk.MenuButton(label="🔑")
+        self.btn_cookies = Gtk.MenuButton()
+        self.btn_cookies.set_image(Gtk.Image.new_from_icon_name("dialog-password-symbolic", Gtk.IconSize.BUTTON))
         self.btn_cookies.set_tooltip_text(
             "Concert privé ou limite d'âge ? Choisir la session d'un navigateur"
         )
@@ -719,7 +728,7 @@ class ConcertSplitterWindow(Gtk.Window):
         self.entry_out.set_tooltip_text("Dossier de destination")
         self.entry_out.connect("changed", self._schedule_autosave)
         box_out.pack_start(self.entry_out, True, True, 0)
-        btn_browse_out = Gtk.Button(label="📁")
+        btn_browse_out = Gtk.Button.new_from_icon_name("folder-open-symbolic", Gtk.IconSize.BUTTON)
         btn_browse_out.set_tooltip_text("Changer le dossier de sortie")
         btn_browse_out.connect("clicked", self.on_browse_output)
         box_out.pack_start(btn_browse_out, False, False, 0)
@@ -939,7 +948,9 @@ class ConcertSplitterWindow(Gtk.Window):
         sidebar.pack_start(sidebar_spacer, True, True, 0)
 
         # Bouton principal d'analyse tout en bas de la sidebar
-        self.btn_analyze = Gtk.Button(label="🔍 Analyser le concert")
+        self.btn_analyze = Gtk.Button.new_from_icon_name("system-search-symbolic", Gtk.IconSize.BUTTON)
+        self.btn_analyze.set_label("Analyser le concert")
+        self.btn_analyze.set_always_show_image(True)
         self.btn_analyze.get_style_context().add_class("suggested-action")
         self.btn_analyze.get_style_context().add_class("pill-btn")
         self.btn_analyze.set_size_request(-1, 38)
@@ -956,9 +967,14 @@ class ConcertSplitterWindow(Gtk.Window):
         hbox_right_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         right_box.pack_start(hbox_right_top, False, False, 0)
 
-        hbox_right_top.pack_start(self._make_section_label("Pistes détectées & édition"), False, False, 0)
+        hbox_right_top.pack_start(
+            self._make_section_label("PISTES DÉTECTÉES & ÉDITION"),
+            False,
+            False,
+            0,
+        )
 
-        self.btn_wave_zoom = Gtk.ToggleButton(label="🔍 Zoom piste")
+        self.btn_wave_zoom = Gtk.ToggleButton(label="Zoom piste")
         self.btn_wave_zoom.set_tooltip_text("Agrandir l'onde sonore autour de la piste sélectionnée (±10s)")
         self.btn_wave_zoom.set_sensitive(False)
         self.btn_wave_zoom.connect("toggled", self.on_wave_zoom_toggled)
@@ -1004,13 +1020,74 @@ class ConcertSplitterWindow(Gtk.Window):
         self.wave_area.add_events(Gdk.EventMask.SCROLL_MASK)
         self.wave_area.connect("scroll-event", self.on_wave_scroll)
         self.wave_eventbox.add(self.wave_area)
+        self.waveform_area = self.wave_area
         right_box.pack_start(self.wave_eventbox, False, False, 0)
 
-        # Contrôles de lecture et de déplacement temporel sous l'onde.
-        box_tools_row1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        # Contrôles symétriques autour de la lecture, sous l'onde.
+        box_tools_row1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        box_tools_row1.set_hexpand(True)
         right_box.pack_start(box_tools_row1, False, False, 0)
 
-        self.btn_preview_cursor = Gtk.Button(label="▶ Lecture")
+        start_controls = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL, spacing=6
+        )
+        box_tools_row1.pack_start(start_controls, False, False, 0)
+
+        self.btn_preview_audio = Gtk.Button(label="▶ Début (8s)")
+        self.btn_preview_audio.set_tooltip_text(
+            "Pré-écouter 8 secondes au début de la piste sélectionnée."
+        )
+        self.btn_preview_audio.set_sensitive(False)
+        self.btn_preview_audio.connect(
+            "clicked",
+            lambda w: self.on_preview_audio_clicked(w, mode="start"),
+        )
+        start_controls.pack_start(
+            self.btn_preview_audio, False, False, 0
+        )
+
+        box_start_nudge = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL, spacing=2
+        )
+        start_controls.pack_start(box_start_nudge, False, False, 0)
+        box_start_nudge.pack_start(
+            Gtk.Label(label="Début :"), False, False, 2
+        )
+        self.btn_start_minus = Gtk.Button(label="-1s")
+        self.btn_start_minus.set_sensitive(False)
+        self.btn_start_minus.connect(
+            "clicked", lambda _w: self.nudge_time("start", -1.0)
+        )
+        box_start_nudge.pack_start(
+            self.btn_start_minus, False, False, 0
+        )
+        self.btn_start_plus = Gtk.Button(label="+1s")
+        self.btn_start_plus.set_sensitive(False)
+        self.btn_start_plus.connect(
+            "clicked", lambda _w: self.nudge_time("start", 1.0)
+        )
+        box_start_nudge.pack_start(
+            self.btn_start_plus, False, False, 0
+        )
+
+        center_controls = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL, spacing=6
+        )
+        box_tools_row1.set_center_widget(center_controls)
+
+        self.btn_previous_track = Gtk.Button(label="⏮")
+        self.btn_previous_track.set_tooltip_text("Piste précédente")
+        self.btn_previous_track.set_sensitive(False)
+        self.btn_previous_track.connect(
+            "clicked", self.on_previous_track_clicked
+        )
+        center_controls.pack_start(
+            self.btn_previous_track, False, False, 0
+        )
+
+        self.btn_play = Gtk.Button(label="▶")
+        self.btn_play.set_tooltip_text("Lecture / Stop (Espace)")
+        self.btn_preview_cursor = self.btn_play
         self.btn_preview_cursor.set_tooltip_text(
             "Lire depuis le curseur de l'onde jusqu'à la fin (Espace : lecture/stop)."
         )
@@ -1019,46 +1096,69 @@ class ConcertSplitterWindow(Gtk.Window):
             "clicked",
             lambda w: self.on_preview_audio_clicked(w, mode="cursor"),
         )
-        box_tools_row1.pack_start(self.btn_preview_cursor, False, False, 0)
+        center_controls.pack_start(
+            self.btn_preview_cursor, False, False, 0
+        )
 
-        self.btn_preview_audio = Gtk.Button(label="▶ Début (8s)")
-        self.btn_preview_audio.set_tooltip_text("Pré-écouter 8 secondes au début de la piste sélectionnée.")
-        self.btn_preview_audio.set_sensitive(False)
-        self.btn_preview_audio.connect("clicked", lambda w: self.on_preview_audio_clicked(w, mode="start"))
-        box_tools_row1.pack_start(self.btn_preview_audio, False, False, 0)
+        self.btn_next_track = Gtk.Button(label="⏭")
+        self.btn_next_track.set_tooltip_text("Piste suivante")
+        self.btn_next_track.set_sensitive(False)
+        self.btn_next_track.connect("clicked", self.on_next_track_clicked)
+        center_controls.pack_start(
+            self.btn_next_track, False, False, 0
+        )
+
+        end_controls = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL, spacing=6
+        )
+        box_tools_row1.pack_end(end_controls, False, False, 0)
+
+        box_end_nudge = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL, spacing=2
+        )
+        end_controls.pack_start(box_end_nudge, False, False, 0)
+        box_end_nudge.pack_start(
+            Gtk.Label(label="Fin :"), False, False, 2
+        )
+        self.btn_end_minus = Gtk.Button(label="-1s")
+        self.btn_end_minus.set_sensitive(False)
+        self.btn_end_minus.connect(
+            "clicked", lambda _w: self.nudge_time("end", -1.0)
+        )
+        box_end_nudge.pack_start(
+            self.btn_end_minus, False, False, 0
+        )
+        self.btn_end_plus = Gtk.Button(label="+1s")
+        self.btn_end_plus.set_sensitive(False)
+        self.btn_end_plus.connect(
+            "clicked", lambda _w: self.nudge_time("end", 1.0)
+        )
+        box_end_nudge.pack_start(
+            self.btn_end_plus, False, False, 0
+        )
 
         self.btn_preview_end = Gtk.Button(label="▶ Fin (5s)")
         self.btn_preview_end.set_sensitive(False)
-        self.btn_preview_end.connect("clicked", lambda w: self.on_preview_audio_clicked(w, mode="end"))
-        box_tools_row1.pack_start(self.btn_preview_end, False, False, 0)
+        self.btn_preview_end.connect(
+            "clicked",
+            lambda w: self.on_preview_audio_clicked(w, mode="end"),
+        )
+        end_controls.pack_start(
+            self.btn_preview_end, False, False, 0
+        )
 
-        box_nudge = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-        box_tools_row1.pack_start(box_nudge, False, False, 6)
-        box_nudge.pack_start(Gtk.Label(label="Début:"), False, False, 2)
-        self.btn_start_minus = Gtk.Button(label="-1s")
-        self.btn_start_minus.set_sensitive(False)
-        self.btn_start_minus.connect("clicked", lambda w: self.nudge_time("start", -1.0))
-        box_nudge.pack_start(self.btn_start_minus, False, False, 0)
-        self.btn_start_plus = Gtk.Button(label="+1s")
-        self.btn_start_plus.set_sensitive(False)
-        self.btn_start_plus.connect("clicked", lambda w: self.nudge_time("start", 1.0))
-        box_nudge.pack_start(self.btn_start_plus, False, False, 0)
-
-        box_nudge.pack_start(Gtk.Label(label="Fin:"), False, False, 6)
-        self.btn_end_minus = Gtk.Button(label="-1s")
-        self.btn_end_minus.set_sensitive(False)
-        self.btn_end_minus.connect("clicked", lambda w: self.nudge_time("end", -1.0))
-        box_nudge.pack_start(self.btn_end_minus, False, False, 0)
-        self.btn_end_plus = Gtk.Button(label="+1s")
-        self.btn_end_plus.set_sensitive(False)
-        self.btn_end_plus.connect("clicked", lambda w: self.nudge_time("end", 1.0))
-        box_nudge.pack_start(self.btn_end_plus, False, False, 0)
-
-        self.btn_split = Gtk.Button(label="✂ Scinder")
-        self.btn_split.set_tooltip_text("Scinder la piste sélectionnée à un point choisi (S : scinder au curseur de l'onde).")
+        self.btn_split = Gtk.Button.new_from_icon_name("edit-cut-symbolic", Gtk.IconSize.BUTTON)
+        self.btn_split.set_label("Scinder")
+        self.btn_split.set_always_show_image(True)
+        self.btn_split.set_margin_start(14)
+        self.btn_split.get_style_context().add_class("suggested-action")
+        self.btn_split.set_tooltip_text(
+            "Scinder la piste sélectionnée à un point choisi "
+            "(S : scinder au curseur de l'onde)."
+        )
         self.btn_split.set_sensitive(False)
         self.btn_split.connect("clicked", self.on_split_clicked)
-        box_tools_row1.pack_end(self.btn_split, False, False, 0)
+        end_controls.pack_start(self.btn_split, False, False, 0)
 
         shortcuts_hint = Gtk.Label(
             label="Espace : Lecture/Stop • ←/→ : Curseur (±1s, +Shift ±0,1s) "
@@ -1142,6 +1242,7 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_rename = Gtk.Button(label="Renommer")
         self.btn_rename.set_sensitive(False)
         self.btn_rename.connect("clicked", self.on_rename_clicked)
+        box_tools_row2.set_halign(Gtk.Align.CENTER)
         box_tools_row2.pack_start(self.btn_rename, False, False, 0)
 
         self.btn_paste_list = Gtk.Button(label="Coller une tracklist...")
@@ -1154,7 +1255,9 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_merge.connect("clicked", self.on_merge_clicked)
         box_tools_row2.pack_start(self.btn_merge, False, False, 0)
 
-        self.btn_clean_short = Gtk.Button(label="🧹 Nettoyer < 30s")
+        self.btn_clean_short = Gtk.Button.new_from_icon_name("edit-clear-symbolic", Gtk.IconSize.BUTTON)
+        self.btn_clean_short.set_label("Nettoyer < 30s")
+        self.btn_clean_short.set_always_show_image(True)
         self.btn_clean_short.set_tooltip_text(
             "Supprimer en une fois les pistes de moins de 30 secondes (Ctrl+Z pour annuler)."
         )
@@ -1201,10 +1304,18 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_extract.connect("clicked", self.on_extract_clicked)
         box_export.pack_end(self.btn_extract, False, False, 0)
 
-        self.btn_open_folder = Gtk.Button(label="📂 Ouvrir le dossier")
+        self.btn_open_folder = Gtk.Button.new_from_icon_name("folder-open-symbolic", Gtk.IconSize.BUTTON)
+        self.btn_open_folder.set_label("Ouvrir le dossier")
+        self.btn_open_folder.set_always_show_image(True)
         self.btn_open_folder.set_sensitive(False)
         self.btn_open_folder.connect("clicked", self.on_open_folder_clicked)
         box_export.pack_end(self.btn_open_folder, False, False, 0)
+
+        right_box.reorder_child(scrolled, 1)
+        right_box.reorder_child(box_tools_row2, 2)
+        right_box.reorder_child(self.wave_eventbox, 3)
+        right_box.reorder_child(box_tools_row1, 4)
+        right_box.reorder_child(shortcuts_hint, 5)
 
     # --- FORME D'ONDE INTERACTIVE (CAIRO) AVEC ZOOM PISTE ---
     def on_wave_zoom_toggled(self, btn):
@@ -1831,7 +1942,9 @@ class ConcertSplitterWindow(Gtk.Window):
         btn_google = Gtk.Button(label="Google Images ↗")
         hbox_search.pack_start(btn_google, False, False, 0)
 
-        btn_paste = Gtk.Button(label="📋 Coller l'image copiée")
+        btn_paste = Gtk.Button.new_from_icon_name("edit-paste-symbolic", Gtk.IconSize.BUTTON)
+        btn_paste.set_label("Coller l'image copiée")
+        btn_paste.set_always_show_image(True)
         btn_paste.set_tooltip_text(
             "Coller depuis le presse-papiers (Ctrl+V), puis cadrer l'image."
         )
@@ -2266,7 +2379,7 @@ class ConcertSplitterWindow(Gtk.Window):
         if reset_controls and is_current:
             self.btn_preview_audio.set_label("▶ Début (8s)")
             self.btn_preview_end.set_label("▶ Fin (5s)")
-            self.btn_preview_cursor.set_label("▶ Lecture")
+            self.btn_preview_cursor.set_label("▶")
         return False
 
     def stop_audio_preview(self, generation=None, reset_controls=True):
@@ -2355,11 +2468,11 @@ class ConcertSplitterWindow(Gtk.Window):
         duration = play_end - play_start
         generation = self._begin_audio_preview(mode)
         if mode == "cursor":
-            self.btn_preview_cursor.set_label("⏹ Stop")
+            self.btn_preview_cursor.set_label("■")
         elif mode == "start":
-            self.btn_preview_audio.set_label("⏹ Stop")
+            self.btn_preview_audio.set_label("■")
         else:
-            self.btn_preview_end.set_label("⏹ Stop")
+            self.btn_preview_end.set_label("■")
         preview_filter = self._get_preview_af_filter()
         threading.Thread(
             target=self._run_audio_preview,
@@ -2813,7 +2926,7 @@ class ConcertSplitterWindow(Gtk.Window):
         box.pack_start(hbox_listen, False, False, 4)
         btn_before = Gtk.Button(label="▶ Écouter avant (5s)")
         btn_after = Gtk.Button(label="▶ Écouter après (5s)")
-        btn_stop_split = Gtk.Button(label="⏹ Stop")
+        btn_stop_split = Gtk.Button(label="■")
 
         def play_split_snippet(mode):
             if not self.current_target_file:
@@ -4050,6 +4163,52 @@ class ConcertSplitterWindow(Gtk.Window):
     def on_clear_cover_clicked(self, widget):
         self.update_cover_preview(None)
 
+    def on_previous_track_clicked(self, _button):
+        self._navigate_selected_track(-1)
+
+    def on_next_track_clicked(self, _button):
+        self._navigate_selected_track(1)
+
+    def _navigate_selected_track(self, offset):
+        _, paths = self.treeview.get_selection().get_selected_rows()
+        if len(paths) != 1:
+            return
+
+        current_index = int(paths[0].to_string())
+        target_index = current_index + offset
+        if not 0 <= target_index < len(self.detected_segments):
+            return
+
+        was_playing = self._preview_is_running()
+        if was_playing:
+            self.stop_audio_preview(reset_controls=False)
+
+        target_path = Gtk.TreePath.new_from_string(str(target_index))
+        selection = self.treeview.get_selection()
+        selection.unselect_all()
+        selection.select_path(target_path)
+        self.treeview.set_cursor(
+            target_path, self.treeview.get_column(2), False
+        )
+        self.selected_track_idx = target_index
+        self.last_wave_click_time = self.detected_segments[target_index][0]
+        self.refresh_waveform_image()
+
+        if was_playing:
+            self.on_preview_audio_clicked(self.btn_play, mode="cursor")
+
+    def _update_track_navigation_buttons(self, enabled=True):
+        index = self.selected_track_idx
+        has_selection = 0 <= index < len(self.detected_segments)
+        self.btn_previous_track.set_sensitive(
+            enabled and has_selection and index > 0
+        )
+        self.btn_next_track.set_sensitive(
+            enabled
+            and has_selection
+            and index < len(self.detected_segments) - 1
+        )
+
     def on_selection_changed(self, selection):
         _, paths = selection.get_selected_rows()
         c = len(paths)
@@ -4065,6 +4224,7 @@ class ConcertSplitterWindow(Gtk.Window):
         contig = c >= 2 and all(int(paths[i].to_string()) + 1 == int(paths[i+1].to_string()) for i in range(c - 1))
         self.btn_merge.set_sensitive(contig)
         self.selected_track_idx = int(paths[0].to_string()) if c == 1 else -1
+        self._update_track_navigation_buttons()
         if hasattr(self, "btn_wave_zoom"):
             self.btn_wave_zoom.set_sensitive(c == 1 and bool(self.waveform_peaks))
             if c != 1 and self.btn_wave_zoom.get_active():
@@ -5645,7 +5805,7 @@ class ConcertSplitterWindow(Gtk.Window):
     def _set_btns(self, s):
         has = bool(self.detected_segments)
         if s:
-            self.btn_analyze.set_label("🔍 Analyser le concert")
+            self.btn_analyze.set_label("Analyser le concert")
             self.btn_analyze.get_style_context().remove_class("destructive-action")
             self.btn_analyze.get_style_context().add_class("suggested-action")
             self.btn_analyze.set_sensitive(True)
@@ -5665,11 +5825,12 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_preview_cursor.set_sensitive(
             s and bool(self.current_target_file) and self.total_duration > 0
         )
+        self._update_track_navigation_buttons(s)
         self.btn_open_folder.set_sensitive(s and bool(self.last_output_folder))
         self.btn_save_project.set_sensitive(s)
         self.btn_open_project.set_sensitive(s)
         if not s:
-            for b in (self.btn_rename, self.btn_split, self.btn_merge, self.btn_delete, self.btn_clean_short, self.btn_preview_audio, self.btn_preview_end, self.btn_preview_cursor, self.btn_start_minus, self.btn_start_plus, self.btn_end_minus, self.btn_end_plus):
+            for b in (self.btn_rename, self.btn_split, self.btn_merge, self.btn_delete, self.btn_clean_short, self.btn_preview_audio, self.btn_preview_end, self.btn_preview_cursor, self.btn_previous_track, self.btn_next_track, self.btn_start_minus, self.btn_start_plus, self.btn_end_minus, self.btn_end_plus):
                 b.set_sensitive(False)
 
     def format_time(self, sec):
