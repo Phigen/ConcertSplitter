@@ -5,7 +5,7 @@
 </div>
 
 <p align="center">
-  <img src="screenshot.png" alt="Aperçu de ConcertSplitter v3.3.0" width="850">
+<img width="1197" height="823" alt="screenshot" src="https://github.com/user-attachments/assets/b7095a41-2755-43ba-b14a-6bb4f94a0ac7" />
 </p>
 
 ## 💡 Pourquoi ConcertSplitter ?
