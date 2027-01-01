@@ -1,4 +1,4 @@
-APP_VERSION = "3.2.0"
+APP_VERSION = "3.3.0"
 DIRECT_COPY_FORMAT = "Copie directe (sans perte)"
 EXPORT_FORMATS = ("mp3", "flac", "m4a", "opus", DIRECT_COPY_FORMAT)
 COVER_COMPATIBLE_FORMATS = ("mp3", "m4a", "mp4", "flac")
@@ -4582,7 +4582,7 @@ class ConcertSplitterWindow(Gtk.Window):
         content.pack_start(logo_image, False, False, 0)
 
         title = Gtk.Label()
-        title.set_markup("<span size='large' weight='bold'>ConcertSplitter v3.2.0</span>")
+        title.set_markup("<span size='large' weight='bold'>ConcertSplitter v3.3.0</span>")
         title.set_xalign(0.5)
         title.set_justify(Gtk.Justification.CENTER)
         content.pack_start(title, False, False, 0)
