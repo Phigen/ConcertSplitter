@@ -1,4 +1,4 @@
-APP_VERSION = "3.1.0"
+APP_VERSION = "3.2.0"
 DIRECT_COPY_FORMAT = "Copie directe (sans perte)"
 EXPORT_FORMATS = ("mp3", "flac", "m4a", "opus", DIRECT_COPY_FORMAT)
 COVER_COMPATIBLE_FORMATS = ("mp3", "m4a", "mp4", "flac")
@@ -385,6 +385,7 @@ class ConcertSplitterWindow(Gtk.Window):
                 "export_format": self.combo_fmt.get_active_text(),
                 "fade": self.chk_fade.get_active(),
                 "normalize": self.chk_norm.get_active(),
+                "trim_silence": self.chk_trim_silence.get_active(),
                 "mastering_preset": self.combo_mastering.get_active_text(),
             },
             "cover_path": self.current_cover_path,
@@ -833,6 +834,106 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_clear_cover.connect("clicked", self.on_clear_cover_clicked)
         box_cov_btns.pack_start(self.btn_clear_cover, False, False, 0)
 
+        sidebar.pack_start(
+            Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL),
+            False,
+            False,
+            2,
+        )
+        sidebar.pack_start(
+            self._make_section_label("4. Traitement audio"),
+            False,
+            False,
+            0,
+        )
+
+        box_audio_processing = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL, spacing=2
+        )
+        sidebar.pack_start(box_audio_processing, False, False, 0)
+
+        mastering_controls = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL, spacing=4
+        )
+        box_audio_processing.pack_start(mastering_controls, False, False, 0)
+
+        self.combo_mastering = Gtk.ComboBoxText()
+        for preset in MASTERING_PRESETS:
+            self.combo_mastering.append_text(preset)
+        self.combo_mastering.set_active(0)
+        self.combo_mastering.set_hexpand(True)
+        self.combo_mastering.set_tooltip_text(
+            "Préréglage de traitement audio appliqué lors de l'extraction"
+        )
+        self.combo_mastering.connect("changed", self._on_mastering_preset_changed)
+        mastering_controls.pack_start(self.combo_mastering, True, True, 0)
+
+        self.btn_mastering_help = Gtk.MenuButton(label="?")
+        self.btn_mastering_help.set_relief(Gtk.ReliefStyle.NONE)
+        self.btn_mastering_help.set_size_request(24, -1)
+        self.btn_mastering_help.set_tooltip_text(
+            "Comprendre les effets de mastering audio"
+        )
+        mastering_help_popover = Gtk.Popover.new(self.btn_mastering_help)
+        mastering_help_popover.set_position(Gtk.PositionType.TOP)
+        mastering_help_label = Gtk.Label()
+        mastering_help_label.set_markup(
+            "<b>Original</b>\n"
+            "Aucun traitement audio, conserve le flux tel quel.\n\n"
+            "<b>Clarté Live</b>\n"
+            "Nettoie le grondement grave de salle (90 Hz), atténue le voile sourd "
+            "des bas-médiums et met en valeur les voix et instruments.\n"
+            "Idéal pour les enregistrements live un peu étouffés.\n\n"
+            "<b>Dynamique Radio</b>\n"
+            "Apporte de la rondeur dans les basses, homogénéise le volume et "
+            "protège contre la saturation.\n"
+            "Idéal pour l'écoute nomade ou en lecture aléatoire.\n\n"
+            "<b>Immersion Live</b>\n"
+            "Combine la clarté vocale et instrumentale avec un élargissement "
+            "stéréo doux (+22 %) qui ouvre la scène sans dénaturer le centre.\n\n"
+            "La pré-écoute (<b>Espace / ▶ Lecture</b>) applique l'effet en temps réel."
+        )
+        mastering_help_label.set_line_wrap(True)
+        mastering_help_label.set_max_width_chars(48)
+        mastering_help_label.set_xalign(0)
+        mastering_help_label.set_margin_start(12)
+        mastering_help_label.set_margin_end(12)
+        mastering_help_label.set_margin_top(10)
+        mastering_help_label.set_margin_bottom(10)
+        mastering_help_popover.add(mastering_help_label)
+        mastering_help_label.show()
+        self.btn_mastering_help.set_popover(mastering_help_popover)
+        mastering_controls.pack_start(self.btn_mastering_help, False, False, 0)
+
+        self.chk_fade = Gtk.CheckButton(label="Fondu doux (0,5 s début/fin)")
+        self.chk_fade.set_tooltip_text(
+            "Désactivé en copie directe, qui ne ré-encode pas l'audio."
+        )
+        self.chk_fade.set_active(True)
+        self.chk_fade.connect("toggled", self._schedule_autosave)
+        box_audio_processing.pack_start(self.chk_fade, False, False, 0)
+
+        self.chk_norm = Gtk.CheckButton(label="Normaliser le volume (EBU R128)")
+        self.chk_norm.set_tooltip_text(
+            "Désactivé en copie directe, qui ne ré-encode pas l'audio."
+        )
+        self.chk_norm.set_active(False)
+        self.chk_norm.connect("toggled", self._on_preview_normalize_toggled)
+        box_audio_processing.pack_start(self.chk_norm, False, False, 0)
+
+        self.chk_trim_silence = Gtk.CheckButton(
+            label="Supprimer les blancs début/fin"
+        )
+        self.chk_trim_silence.set_tooltip_text(
+            "Retire automatiquement les silences purs au début et à la fin "
+            "de chaque piste lors de l'export. Désactivé en copie directe."
+        )
+        self.chk_trim_silence.set_active(False)
+        self.chk_trim_silence.connect("toggled", self._schedule_autosave)
+        box_audio_processing.pack_start(
+            self.chk_trim_silence, False, False, 0
+        )
+
         sidebar_spacer = Gtk.Box()
         sidebar_spacer.set_vexpand(True)
         sidebar.pack_start(sidebar_spacer, True, True, 0)
@@ -1073,76 +1174,6 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_delete.connect("clicked", self.on_delete_clicked)
         box_tools_row2.pack_start(self.btn_delete, False, False, 0)
 
-        right_box.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 2)
-
-        # Zone basse droite : Options audio, Progression et Exportation
-        box_audio_fx = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
-        right_box.pack_start(box_audio_fx, False, False, 0)
-
-        self.chk_fade = Gtk.CheckButton(label="Fondu doux (0,5 s début/fin)")
-        self.chk_fade.set_tooltip_text("Désactivé en copie directe, qui ne ré-encode pas l'audio.")
-        self.chk_fade.set_active(True)
-        self.chk_fade.connect("toggled", self._schedule_autosave)
-        box_audio_fx.pack_start(self.chk_fade, False, False, 0)
-
-        self.chk_norm = Gtk.CheckButton(label="Normaliser le volume (EBU R128)")
-        self.chk_norm.set_tooltip_text("Désactivé en copie directe, qui ne ré-encode pas l'audio.")
-        self.chk_norm.set_active(False)
-        self.chk_norm.connect("toggled", self._on_preview_normalize_toggled)
-        box_audio_fx.pack_start(self.chk_norm, False, False, 0)
-
-        mastering_controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
-        mastering_controls.set_spacing(4)
-        box_audio_fx.pack_start(mastering_controls, False, False, 0)
-
-        self.combo_mastering = Gtk.ComboBoxText()
-        for preset in MASTERING_PRESETS:
-            self.combo_mastering.append_text(preset)
-        self.combo_mastering.set_active(0)
-        self.combo_mastering.set_size_request(174, -1)
-        self.combo_mastering.set_tooltip_text(
-            "Préréglage de traitement audio appliqué lors de l'extraction"
-        )
-        self.combo_mastering.connect("changed", self._on_mastering_preset_changed)
-        mastering_controls.pack_start(self.combo_mastering, False, False, 0)
-
-        self.btn_mastering_help = Gtk.MenuButton(label="?")
-        self.btn_mastering_help.set_relief(Gtk.ReliefStyle.NONE)
-        self.btn_mastering_help.set_size_request(24, -1)
-        self.btn_mastering_help.set_tooltip_text(
-            "Comprendre les effets de mastering audio"
-        )
-        mastering_help_popover = Gtk.Popover.new(self.btn_mastering_help)
-        mastering_help_popover.set_position(Gtk.PositionType.TOP)
-        mastering_help_label = Gtk.Label()
-        mastering_help_label.set_markup(
-            "<b>Original</b>\n"
-            "Aucun traitement audio, conserve le flux tel quel.\n\n"
-            "<b>Clarté Live</b>\n"
-            "Nettoie le grondement grave de salle (90 Hz), atténue le voile sourd "
-            "des bas-médiums et met en valeur les voix et instruments.\n"
-            "Idéal pour les enregistrements live un peu étouffés.\n\n"
-            "<b>Dynamique Radio</b>\n"
-            "Apporte de la rondeur dans les basses, homogénéise le volume et "
-            "protège contre la saturation.\n"
-            "Idéal pour l'écoute nomade ou en lecture aléatoire.\n\n"
-            "<b>Immersion Live</b>\n"
-            "Combine la clarté vocale et instrumentale avec un élargissement "
-            "stéréo doux (+22 %) qui ouvre la scène sans dénaturer le centre.\n\n"
-            "La pré-écoute (<b>Espace / ▶ Lecture</b>) applique l'effet en temps réel."
-        )
-        mastering_help_label.set_line_wrap(True)
-        mastering_help_label.set_max_width_chars(48)
-        mastering_help_label.set_xalign(0)
-        mastering_help_label.set_margin_start(12)
-        mastering_help_label.set_margin_end(12)
-        mastering_help_label.set_margin_top(10)
-        mastering_help_label.set_margin_bottom(10)
-        mastering_help_popover.add(mastering_help_label)
-        mastering_help_label.show()
-        self.btn_mastering_help.set_popover(mastering_help_popover)
-        mastering_controls.pack_start(self.btn_mastering_help, False, False, 0)
-
         self.lbl_status = Gtk.Label(label="Prêt", xalign=0)
         self.lbl_status.set_ellipsize(Pango.EllipsizeMode.END)
         right_box.pack_start(self.lbl_status, False, False, 0)
@@ -1197,6 +1228,7 @@ class ConcertSplitterWindow(Gtk.Window):
         copy_mode = combo.get_active_text() == DIRECT_COPY_FORMAT
         self.chk_fade.set_sensitive(not copy_mode)
         self.chk_norm.set_sensitive(not copy_mode)
+        self.chk_trim_silence.set_sensitive(not copy_mode)
 
     def _get_preview_af_filter(self):
         preset = self.combo_mastering.get_active_text()
@@ -4390,7 +4422,7 @@ class ConcertSplitterWindow(Gtk.Window):
         content.pack_start(logo_image, False, False, 0)
 
         title = Gtk.Label()
-        title.set_markup("<span size='large' weight='bold'>ConcertSplitter v3.0.0</span>")
+        title.set_markup("<span size='large' weight='bold'>ConcertSplitter v3.2.0</span>")
         title.set_xalign(0.5)
         title.set_justify(Gtk.Justification.CENTER)
         content.pack_start(title, False, False, 0)
@@ -5141,6 +5173,10 @@ class ConcertSplitterWindow(Gtk.Window):
         for field in ("fade", "normalize"):
             if type(metadata.get(field)) is not bool:
                 raise ValueError(f"L'option « {field} » doit être booléenne.")
+        trim_silence = metadata.get("trim_silence", False)
+        if type(trim_silence) is not bool:
+            raise ValueError("L'option « trim_silence » doit être booléenne.")
+        metadata["trim_silence"] = trim_silence
         mastering_preset = metadata.get("mastering_preset", MASTERING_PRESETS[0])
         if mastering_preset not in MASTERING_PRESETS:
             raise ValueError(
@@ -5362,6 +5398,7 @@ class ConcertSplitterWindow(Gtk.Window):
         self.combo_fmt.set_active(EXPORT_FORMATS.index(metadata["export_format"]))
         self.chk_fade.set_active(metadata["fade"])
         self.chk_norm.set_active(metadata["normalize"])
+        self.chk_trim_silence.set_active(metadata["trim_silence"])
         self.combo_mastering.set_active(
             MASTERING_PRESETS.index(metadata["mastering_preset"])
         )
@@ -6503,6 +6540,7 @@ class ConcertSplitterWindow(Gtk.Window):
             "output_dir": self.entry_out.get_text(),
             "fade": self.chk_fade.get_active(),
             "normalize": self.chk_norm.get_active(),
+            "trim_silence": self.chk_trim_silence.get_active(),
             "mastering_preset": self.combo_mastering.get_active_text(),
         }
         self.set_buttons_sensitive(False)
@@ -6607,6 +6645,13 @@ class ConcertSplitterWindow(Gtk.Window):
                 self.set_progress((i - 1) / tot, f"Extraction ({i}/{tot}) : {title}.{output_ext}", False)
                 af = []
                 if not copy_mode:
+                    if extraction_settings.get("trim_silence", False):
+                        af.append(
+                            "silenceremove=start_periods=1:start_duration=0.1:"
+                            "start_threshold=-55dB:detection=peak,areverse,"
+                            "silenceremove=start_periods=1:start_duration=0.1:"
+                            "start_threshold=-55dB:detection=peak,areverse"
+                        )
                     mastering_filter = MASTERING_PRESET_FILTERS[mastering_preset]
                     if mastering_filter:
                         af.append(mastering_filter)

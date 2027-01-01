@@ -1,11 +1,11 @@
 <div align="center">
   <img src="concertsplitter.png" alt="Logo ConcertSplitter" width="96" height="96">
-  <h1>🎵 ConcertSplitter v3.1.0</h1>
+  <h1>🎵 ConcertSplitter v3.2.0</h1>
   <p>Application de bureau Linux (GTK 3) au design moderne avec onde sonore interactive pour télécharger des concerts en replay et les découper automatiquement ou manuellement en pistes audio avec pochette et métadonnées.</p>
 </div>
 
 <p align="center">
-  <img src="screenshot.png" alt="Aperçu de ConcertSplitter v3.1.0" width="850">
+  <img src="screenshot.png" alt="Aperçu de ConcertSplitter v3.2.0" width="850">
 </p>
 
 ## 💡 Pourquoi ConcertSplitter ?
@@ -93,20 +93,20 @@ Transformer un concert ou une émission musicale diffusée en replay (Arte Conce
 Trois méthodes sont disponibles selon votre distribution Linux :
 
 ### 1. Paquet Debian / Ubuntu / Linux Mint / Zorin OS (`.deb` — recommandé)
-1. Téléchargez **`concertsplitter_3.1.0_all.deb`** depuis la page [Releases](https://github.com/Phigen/ConcertSplitter/releases).
+1. Téléchargez **`concertsplitter_3.2.0_all.deb`** depuis la page [Releases](https://github.com/Phigen/ConcertSplitter/releases).
 2. Double-cliquez sur le fichier téléchargé pour l'ouvrir avec votre logithèque, ou installez-le en ligne de commande (les dépendances système sont installées automatiquement) :
    ```bash
-   sudo apt install ./concertsplitter_3.1.0_all.deb
+   sudo apt install ./concertsplitter_3.2.0_all.deb
    ```
 3. Lancez ConcertSplitter depuis le menu Son et vidéo (ou via la commande concertsplitter).
 
 ### 2. Exécutable portable universel (AppImage — sans installation)
 
-1. Téléchargez ConcertSplitter-3.1.0-x86_64.AppImage depuis la page Releases.
+1. Téléchargez ConcertSplitter-3.2.0-x86_64.AppImage depuis la page Releases.
 2. Rendez le fichier exécutable et lancez-le :
    ```bash
-    chmod +x ConcertSplitter-3.1.0-x86_64.AppImage
-    ./ConcertSplitter-3.0.0-x86_64.AppImage
+    chmod +x ConcertSplitter-3.2.0-x86_64.AppImage
+    ./ConcertSplitter-3.2.0-x86_64.AppImage
     ```
 3. Cliquez sur le bouton 📌 Menu en haut de la fenêtre pour intégrer automatiquement l'application et son icône dans le menu de votre bureau.
 
