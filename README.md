@@ -131,6 +131,7 @@ Lancez ensuite la compilation :
 ```bash
 chmod +x build_appimage.sh
 ./build_appimage.sh
+```
 
 ## Crédits & Développement
 
