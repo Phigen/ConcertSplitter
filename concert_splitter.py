@@ -9,6 +9,12 @@ BROWSER_COOKIE_CHOICES = (
     "Session Chromium (compte/privé)",
     "Session Brave (compte/privé)",
 )
+
+
+class VideoDownloadError(RuntimeError):
+    pass
+
+
 MASTERING_PRESETS = (
     "Mastering : Original",
     "Mastering : Clarté Live",
@@ -171,13 +177,6 @@ CUSTOM_CSS = b"""
 .pill-btn {
     border-radius: 6px;
 }
-button.url-option-button,
-combobox.url-cookie-combo {
-    font-size: 10px;
-}
-button.url-option-button {
-    padding: 2px 4px;
-}
 .shortcuts-hint {
     font-size: 11px;
 }
@@ -219,13 +218,6 @@ class ConcertSplitterWindow(Gtk.Window):
         header.props.title = f"ConcertSplitter v{APP_VERSION}"
         header.props.subtitle = "Studio de découpage et d'extraction de concerts"
 
-        self.btn_update_yt = Gtk.Button(label="🔄 Réparer")
-        self.btn_update_yt.get_style_context().add_class("destructive-action")
-        self.btn_update_yt.set_tooltip_text("Mettre à jour le moteur de téléchargement suite à une erreur")
-        self.btn_update_yt.set_no_show_all(True)
-        self.btn_update_yt.hide()
-        self.btn_update_yt.connect("clicked", self.on_update_ytdlp_clicked)
-
         self.btn_add_desktop_entry = Gtk.Button(label="📌 Menu")
         self.btn_add_desktop_entry.set_tooltip_text(
             "Ajouter ou mettre à jour le raccourci dans le menu des applications Linux"
@@ -252,6 +244,7 @@ class ConcertSplitterWindow(Gtk.Window):
             orientation=Gtk.Orientation.VERTICAL, spacing=3, margin=6
         )
         for label, callback in (
+            ("🔄 Mettre à jour le moteur vidéo", self.on_update_ytdlp_clicked),
             ("Raccourcis clavier  Ctrl+?", self.on_show_shortcuts_clicked),
             ("Dépôt GitHub", self.on_open_repository_clicked),
             ("À propos de ConcertSplitter", self.on_about_clicked),
@@ -440,6 +433,14 @@ class ConcertSplitterWindow(Gtk.Window):
         self._autosave_timeout_id = GLib.timeout_add(
             1000, self._start_autosave, generation
         )
+
+    def _on_cookie_choice_changed(self, *_args):
+        style_context = self.btn_cookies.get_style_context()
+        if self.combo_cookies.get_active() == 0:
+            style_context.remove_class("suggested-action")
+        else:
+            style_context.add_class("suggested-action")
+        self._schedule_autosave()
 
     def _start_autosave(self, generation):
         self._autosave_timeout_id = None
@@ -660,25 +661,36 @@ class ConcertSplitterWindow(Gtk.Window):
         self.source_stack.set_transition_duration(150)
 
         # Onglet URL
-        box_url = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box_url = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.entry_url = Gtk.Entry()
         self.entry_url.set_placeholder_text("https://arte.tv...")
-        box_url.pack_start(self.entry_url, False, False, 0)
-        url_options = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        box_url.pack_start(self.entry_url, True, True, 0)
+        self.btn_cookies = Gtk.MenuButton(label="🔑")
+        self.btn_cookies.set_tooltip_text(
+            "Concert privé ou limite d'âge ? Choisir la session d'un navigateur"
+        )
+        self.cookie_popover = Gtk.Popover.new(self.btn_cookies)
+        self.btn_cookies.set_popover(self.cookie_popover)
+        cookie_popover_box = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL, spacing=8, margin=10
+        )
+        cookie_help = Gtk.Label(
+            label="Concert privé ou limite d'âge ?\n"
+            "Utiliser la session connectée de :"
+        )
+        cookie_help.set_xalign(0)
+        cookie_help.set_line_wrap(True)
+        cookie_popover_box.pack_start(cookie_help, False, False, 0)
         self.combo_cookies = Gtk.ComboBoxText()
         self.combo_cookies.set_name("combo_cookies")
-        self.combo_cookies.get_style_context().add_class("url-cookie-combo")
         for choice in BROWSER_COOKIE_CHOICES:
             self.combo_cookies.append_text(choice)
         self.combo_cookies.set_active(0)
-        self.combo_cookies.set_tooltip_text(
-            "Utiliser la session d'un navigateur pour les concerts privés ou soumis à connexion"
-        )
-        self.combo_cookies.connect("changed", self._schedule_autosave)
-        url_options.pack_start(self.combo_cookies, False, False, 0)
-        self.btn_update_yt.get_style_context().add_class("url-option-button")
-        url_options.pack_end(self.btn_update_yt, False, False, 0)
-        box_url.pack_start(url_options, False, False, 0)
+        self.combo_cookies.connect("changed", self._on_cookie_choice_changed)
+        cookie_popover_box.pack_start(self.combo_cookies, False, False, 0)
+        self.cookie_popover.add(cookie_popover_box)
+        cookie_popover_box.show_all()
+        box_url.pack_start(self.btn_cookies, False, False, 0)
         self.source_stack.add_titled(box_url, "url", "URL Web")
 
         # Onglet Fichier local
@@ -710,6 +722,9 @@ class ConcertSplitterWindow(Gtk.Window):
         btn_browse_out.set_tooltip_text("Changer le dossier de sortie")
         btn_browse_out.connect("clicked", self.on_browse_output)
         box_out.pack_start(btn_browse_out, False, False, 0)
+        url_action_size_group = Gtk.SizeGroup.new(Gtk.SizeGroupMode.HORIZONTAL)
+        url_action_size_group.add_widget(self.btn_cookies)
+        url_action_size_group.add_widget(btn_browse_out)
         sidebar.pack_start(box_out, False, False, 0)
 
         sidebar.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 0)
@@ -5402,6 +5417,29 @@ class ConcertSplitterWindow(Gtk.Window):
     def show_error(self, msg):
         GLib.idle_add(self._dlg, Gtk.MessageType.ERROR, "Erreur", msg)
 
+    def show_video_download_error(self, msg):
+        GLib.idle_add(self._show_video_download_error_dialog, msg)
+
+    def _show_video_download_error_dialog(self, msg):
+        dialog = Gtk.MessageDialog(
+            transient_for=self,
+            flags=0,
+            message_type=Gtk.MessageType.ERROR,
+            buttons=Gtk.ButtonsType.NONE,
+            text="Erreur de téléchargement",
+        )
+        dialog.format_secondary_text(msg)
+        dialog.add_button("Fermer", Gtk.ResponseType.CLOSE)
+        repair_button = dialog.add_button(
+            "🔄 Réparer maintenant", Gtk.ResponseType.APPLY
+        )
+        repair_button.get_style_context().add_class("suggested-action")
+        response = dialog.run()
+        dialog.destroy()
+        if response == Gtk.ResponseType.APPLY:
+            self.on_update_ytdlp_clicked(None)
+        return False
+
     def _position_desktop_button(self):
         settings = Gtk.Settings.get_default()
         layout = (
@@ -5574,7 +5612,6 @@ class ConcertSplitterWindow(Gtk.Window):
             self.btn_analyze.get_style_context().remove_class("suggested-action")
             self.btn_analyze.get_style_context().add_class("destructive-action")
             self.btn_analyze.set_sensitive(not self.cancel_requested)
-        self.btn_update_yt.set_sensitive(s)
         self.btn_choose_cover.set_sensitive(s)
         self.btn_web_cover.set_sensitive(s)
         self.btn_paste_cover.set_sensitive(s)
@@ -5742,19 +5779,11 @@ class ConcertSplitterWindow(Gtk.Window):
                 f"Moteur yt-dlp mis à jour ; {deno_status}.",
                 False,
             )
-            GLib.idle_add(self._set_update_button_visible, False)
         except Exception as e:
             self.set_progress(0.0, "Erreur lors de la mise à jour", False)
             self.show_error(f"Impossible de mettre à jour le moteur :\n{e}")
         finally:
             self.set_buttons_sensitive(True)
-
-    def _set_update_button_visible(self, visible):
-        if visible:
-            self.btn_update_yt.show()
-        else:
-            self.btn_update_yt.hide()
-        return False
 
     def get_duration(self, ffprobe_bin, fp):
         res = subprocess.run([ffprobe_bin, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", fp], capture_output=True, text=True)
@@ -6057,6 +6086,10 @@ class ConcertSplitterWindow(Gtk.Window):
                 self._raise_browser_cookie_error(
                     "\n".join(output_lines), browser_cookies
                 )
+                raise VideoDownloadError(
+                    "Échec du téléchargement par yt-dlp.\n\n"
+                    f"Détail : {''.join(output_lines).strip()}"
+                )
             return process.returncode, found_video_info, "\n".join(output_lines)
 
         def downloaded_media_files():
@@ -6120,16 +6153,14 @@ class ConcertSplitterWindow(Gtk.Window):
                     break
                 last_stream_error = output.strip()
             else:
-                GLib.idle_add(self._set_update_button_visible, True)
                 detail = (
                     f"\n\nDétail : {last_stream_error}"
                     if last_stream_error
                     else ""
                 )
-                raise RuntimeError(
+                raise VideoDownloadError(
                     "Échec du téléchargement du flux vidéo intégré.\n"
-                    "Vérifiez le lien ou cliquez sur 'Réparer le moteur vidéo' "
-                    f"en haut à droite.{detail}"
+                    f"Vérifiez le lien.{detail}"
                 )
 
             if not isinstance(video_info, dict):
@@ -6143,8 +6174,10 @@ class ConcertSplitterWindow(Gtk.Window):
             ):
                 video_info["title"] = page_title
         elif returncode != 0:
-            GLib.idle_add(self._set_update_button_visible, True)
-            raise RuntimeError("Échec du téléchargement.\nVérifiez le lien ou cliquez sur le bouton rouge '🔄 Réparer' sous le lien.")
+            raise VideoDownloadError(
+                "Échec du téléchargement.\nVérifiez le lien.\n\n"
+                f"Détail : {output.strip()}"
+            )
         elif not media_files:
             raise RuntimeError(
                 "yt-dlp n'a téléchargé aucun fichier vidéo exploitable."
@@ -6190,7 +6223,7 @@ class ConcertSplitterWindow(Gtk.Window):
         )
         if cookie_or_browser_error and access_error:
             browser_label = browser_cookies.partition(":")[2].strip()
-            raise RuntimeError(
+            raise VideoDownloadError(
                 f"Impossible d'accéder aux cookies de {browser_label}. "
                 "Vérifiez que le navigateur et son profil sont installés, "
                 "fermez complètement le navigateur s'il verrouille ses cookies, "
@@ -6438,6 +6471,9 @@ class ConcertSplitterWindow(Gtk.Window):
         except InterruptedError:
             self.set_progress(0.0, "Analyse interrompue.", False)
             GLib.idle_add(self.refresh_waveform_image)
+        except VideoDownloadError as e:
+            self.set_progress(0.0, "Erreur de téléchargement", False)
+            self.show_video_download_error(str(e))
         except Exception as e:
             self.set_progress(0.0, "Erreur d'analyse", False)
             self.show_error(str(e))

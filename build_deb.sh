@@ -56,5 +56,5 @@ Terminal=false
 Categories=AudioVideo;Audio;AudioVideoEditing;
 DESKTOP
 
-dpkg-deb --build "$PACKAGE_DIR" \
+dpkg-deb --root-owner-group --build "$PACKAGE_DIR" \
     "$SCRIPT_DIR/concertsplitter_${VERSION}_all.deb"
