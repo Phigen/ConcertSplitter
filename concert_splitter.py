@@ -1022,9 +1022,9 @@ class ConcertSplitterWindow(Gtk.Window):
         self.waveform_area = self.wave_area
         right_box.pack_start(self.wave_eventbox, False, False, 0)
 
-        # Contrôles symétriques autour de la lecture, sous l'onde.
-        box_tools_row1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        box_tools_row1.set_hexpand(True)
+        # Contrôles symétriques autour de la lecture, centrés sous l'onde.
+        box_tools_row1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=24)
+        box_tools_row1.set_halign(Gtk.Align.CENTER)
         right_box.pack_start(box_tools_row1, False, False, 0)
 
         start_controls = Gtk.Box(
@@ -1072,7 +1072,7 @@ class ConcertSplitterWindow(Gtk.Window):
         center_controls = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL, spacing=6
         )
-        box_tools_row1.set_center_widget(center_controls)
+        box_tools_row1.pack_start(center_controls, False, False, 0)
 
         self.btn_previous_track = Gtk.Button(label="⏮")
         self.btn_previous_track.set_tooltip_text("Piste précédente")
@@ -1110,7 +1110,7 @@ class ConcertSplitterWindow(Gtk.Window):
         end_controls = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL, spacing=6
         )
-        box_tools_row1.pack_end(end_controls, False, False, 0)
+        box_tools_row1.pack_start(end_controls, False, False, 0)
 
         box_end_nudge = Gtk.Box(
             orientation=Gtk.Orientation.HORIZONTAL, spacing=2
@@ -2898,7 +2898,13 @@ class ConcertSplitterWindow(Gtk.Window):
         if (end - start) < 6.0:
             self.show_error("Cette piste est trop courte pour être scindée.")
             return
-        mid_default = (start + end) / 2.0
+        if (
+            self.last_wave_click_time is not None
+            and start + 1.0 < self.last_wave_click_time < end - 1.0
+        ):
+            mid_default = self.last_wave_click_time
+        else:
+            mid_default = (start + end) / 2.0
         dialog = Gtk.Dialog(title="Scinder la piste en deux", transient_for=self, flags=0)
         dialog.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, "Scinder ici", Gtk.ResponseType.OK)
         dialog.set_default_size(430, 210)
