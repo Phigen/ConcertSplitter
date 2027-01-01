@@ -8,6 +8,8 @@
 <img width="1197" height="823" alt="screenshot" src="https://github.com/user-attachments/assets/b7095a41-2755-43ba-b14a-6bb4f94a0ac7" />
 </p>
 
+https://github.com/user-attachments/assets/b4f6eda7-e84f-425b-88fe-75abd2b66b31
+
 ## 💡 Pourquoi ConcertSplitter ?
 Transformer un concert ou une émission musicale diffusée en replay (Arte Concert, France.tv, Taratata, YouTube...) en un véritable album audio nécessite habituellement de jongler entre **3 ou 4 outils différents** : un téléchargeur vidéo, un éditeur audio comme Audacity pour repérer les silences et découper les morceaux, puis un gestionnaire de tags comme Kid3 pour nommer les pistes et ajouter la pochette.
 
