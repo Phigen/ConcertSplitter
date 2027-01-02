@@ -1,6 +1,6 @@
 import math
 from PySide6.QtCore import Qt, QPointF, QRectF, Signal
-from PySide6.QtGui import (
+from PySide6.QtGui import ( QPainterPath, 
     QColor,
     QCursor,
     QImage,
@@ -9,7 +9,7 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
 )
-from PySide6.QtWidgets import QSizePolicy, QWidget
+from PySide6.QtWidgets import  QApplication, QSizePolicy, QWidget
 
 
 def compute_smart_square_crop(image: QImage) -> tuple[int, int, int, int]:
@@ -394,6 +394,9 @@ class WaveformWidget(QWidget):
 
     def paintEvent(self, _event):
         painter = QPainter(self)
+        _app=QApplication.instance(); is_light=(_app.styleHints().colorScheme()==Qt.ColorScheme.Light) if _app else False
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing,True)
+        _cp=QPainterPath(); _cp.addRoundedRect(0.5,0.5,self.width()-1.0,self.height()-1.0,8.0,8.0); painter.setClipPath(_cp)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
         w = float(self.width())
@@ -401,7 +404,7 @@ class WaveformWidget(QWidget):
         cy = h / 2.0
 
         # Fond sombre contrasté
-        painter.fillRect(QRectF(0, 0, w, h), QColor(23, 28, 38))
+        painter.fillRect(QRectF(0, 0, w, h), (QColor(235,240,246) if is_light else QColor(23,28,38)))
 
         # Bordure fine
         painter.setPen(QPen(QColor(255, 255, 255, 38), 1.0))
@@ -532,6 +535,8 @@ class WaveformWidget(QWidget):
             tri.lineTo(xp, 7)
             tri.closeSubpath()
             painter.drawPath(tri)
+        painter.setClipping(False); painter.setBrush(Qt.BrushStyle.NoBrush); painter.setPen(QPen(QColor(210,210,215) if is_light else QColor(56,56,56),1.0)); painter.drawRoundedRect(0.5,0.5,self.width()-1.0,self.height()-1.0,8.0,8.0)
+
 
     def leaveEvent(self, _event):
         self.hover_snap_time = None

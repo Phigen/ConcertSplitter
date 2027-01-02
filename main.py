@@ -153,6 +153,7 @@ class ConcertSplitterMainWindow(QMainWindow):
         self._build_ui()
         self._setup_shortcuts()
 
+        self._apply_macos_style()
         QTimer.singleShot(600, self._restore_autosave_if_available)
         self.adjustSize()
         self.setMinimumSize(
@@ -2572,6 +2573,109 @@ class ConcertSplitterMainWindow(QMainWindow):
         self._set_buttons_enabled(True)
         self._autosave_suspended = False
         self.table.setFocus()
+
+
+    def _apply_macos_style(self):
+        if sys.platform != "darwin":
+            return
+        self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
+        try:
+            QApplication.styleHints().colorSchemeChanged.connect(lambda *_: self._refresh_macos_palette())
+        except Exception:
+            pass
+        self._refresh_macos_palette()
+
+    def _refresh_macos_palette(self):
+        is_dark = True
+        try:
+            scheme = QApplication.styleHints().colorScheme()
+            if scheme == Qt.ColorScheme.Light:
+                is_dark = False
+            elif scheme == Qt.ColorScheme.Unknown:
+                is_dark = self.palette().window().color().lightness() < 128
+        except Exception:
+            is_dark = self.palette().window().color().lightness() < 128
+
+        if is_dark:
+            accent, accent_hover, accent_press = "#0A84FF", "#2B95FF", "#0066CC"
+            accent_dis_bg, accent_dis_fg = "rgba(10, 132, 255, 0.35)", "rgba(255, 255, 255, 0.5)"
+            win_bg = "#1e1e1e"
+            tbl_bg, tbl_alt, tbl_fg = "#232323", "#292929", "#eaeaea"
+            hdr_bg, hdr_fg, hdr_border = "#2b2b2b", "#b0b0b0", "#3a3a3a"
+            pane_bg, pane_border = "#262626", "#383838"
+            inp_bg, inp_border, inp_fg = "#2a2a2a", "#3e3e3e", "#f0f0f0"
+            btn_bg, btn_hover, btn_border, btn_fg = "#363636", "#424242", "#454545", "#f0f0f0"
+            btn_dis_bg, btn_dis_border, btn_dis_fg = "#282828", "#323232", "#666666"
+        else:
+            accent, accent_hover, accent_press = "#007AFF", "#1A88FF", "#0062CC"
+            accent_dis_bg, accent_dis_fg = "rgba(0, 122, 255, 0.32)", "rgba(255, 255, 255, 0.85)"
+            win_bg = "#f5f5f7"
+            tbl_bg, tbl_alt, tbl_fg = "#ffffff", "#f4f5f7", "#1d1d1f"
+            hdr_bg, hdr_fg, hdr_border = "#ededf0", "#555558", "#d2d2d7"
+            pane_bg, pane_border = "#ffffff", "#d2d2d7"
+            inp_bg, inp_border, inp_fg = "#ffffff", "#c7c7cc", "#1d1d1f"
+            btn_bg, btn_hover, btn_border, btn_fg = "#ffffff", "#f0f0f5", "#c7c7cc", "#1d1d1f"
+            btn_dis_bg, btn_dis_border, btn_dis_fg = "#ececef", "#dcdce0", "#99999e"
+
+        primary_btn_css = (
+            f"QPushButton {{ background-color: {accent}; color: white; font-weight: bold; "
+            f"border-radius: 6px; padding: 6px 14px; border: none; }} "
+            f"QPushButton:hover {{ background-color: {accent_hover}; }} "
+            f"QPushButton:pressed {{ background-color: {accent_press}; }} "
+            f"QPushButton:disabled {{ background-color: {accent_dis_bg}; color: {accent_dis_fg}; }}"
+        )
+        self.btn_analyze.setStyleSheet(primary_btn_css)
+        self.btn_extract.setStyleSheet(primary_btn_css)
+
+        self.setStyleSheet(f"""
+            QMainWindow {{ background-color: {win_bg}; }}
+            QTableWidget {{
+                background-color: {tbl_bg};
+                alternate-background-color: {tbl_alt};
+                color: {tbl_fg};
+                border: 1px solid {pane_border};
+                border-radius: 8px;
+                gridline-color: transparent;
+                selection-background-color: {accent};
+                selection-color: white;
+            }}
+            QHeaderView::section {{
+                background-color: {hdr_bg};
+                color: {hdr_fg};
+                border: none;
+                border-bottom: 1px solid {hdr_border};
+                padding: 5px 6px;
+                font-weight: 600;
+            }}
+            QTabWidget::pane {{
+                border: 1px solid {pane_border};
+                border-radius: 8px;
+                background-color: {pane_bg};
+                top: -1px;
+            }}
+            QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
+                border: 1px solid {inp_border};
+                border-radius: 6px;
+                padding: 3px 6px;
+                background-color: {inp_bg};
+                color: {inp_fg};
+            }}
+            QLineEdit:focus {{ border: 1px solid {accent}; }}
+            QPushButton, QToolButton {{
+                border-radius: 6px;
+                padding: 4px 10px;
+                background-color: {btn_bg};
+                border: 1px solid {btn_border};
+                color: {btn_fg};
+            }}
+            QPushButton:hover, QToolButton:hover {{ background-color: {btn_hover}; }}
+            QPushButton:disabled, QToolButton:disabled {{
+                background-color: {btn_dis_bg};
+                border-color: {btn_dis_border};
+                color: {btn_dis_fg};
+            }}
+        """)
 
     def closeEvent(self, event):
         self._closing = True
