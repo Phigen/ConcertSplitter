@@ -110,6 +110,7 @@ python3 -m venv .venv-mac
 source .venv-mac/bin/activate
 pip install -r requirements.txt
 python main.py
+```
 
 ## 🚀 Installation (Linux x86_64)
 
