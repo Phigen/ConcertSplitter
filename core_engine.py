@@ -405,11 +405,15 @@ class ConcertEngine:
             return self.local_ffmpeg, self.local_ffprobe
 
         if sys_name == "Darwin":
+            for prefix in ("/opt/homebrew/bin", "/opt/local/bin", "/usr/local/bin"):
+                f_bin, p_bin = os.path.join(prefix, "ffmpeg"), os.path.join(prefix, "ffprobe")
+                if os.path.isfile(f_bin) and os.path.isfile(p_bin):
+                    return f_bin, p_bin
+
             # Téléchargement des binaires statiques macOS (evermeet.cx)
             for tool, target_path in (
                 ("ffmpeg", self.local_ffmpeg),
                 ("ffprobe", self.local_ffprobe),
-                ("ffplay", self.local_ffplay),
             ):
                 if progress_cb:
                     progress_cb(None, f"Téléchargement de {tool} pour macOS...", True)
