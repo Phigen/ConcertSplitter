@@ -1,5 +1,6 @@
 import base64
 import json
+import logging
 import math
 import os
 import re
@@ -2229,24 +2230,85 @@ class ConcertSplitterMainWindow(QMainWindow):
             gen = self._autosave_generation
 
         def remove_worker():
-            with self._autosave_write_lock:
-                with self._autosave_state_lock:
-                    if gen != self._autosave_generation:
-                        return
-                try:
-                    os.remove(self._autosave_path)
-                except FileNotFoundError:
-                    pass
-                except OSError:
-                    pass
+            try:
+                with self._autosave_write_lock:
+                    with self._autosave_state_lock:
+                        if gen != self._autosave_generation:
+                            return
+                    try:
+                        os.remove(self._autosave_path)
+                    except FileNotFoundError:
+                        pass
+                    except OSError:
+                        pass
+            finally:
+                self._cleanup_stale_temp_dirs()
 
         if wait:
             remove_worker()
         else:
             threading.Thread(target=remove_worker, daemon=True).start()
+        self._cleanup_stale_temp_dirs()
+
+    def _cleanup_stale_temp_dirs(self):
+        protected_dirs = {
+            os.path.normcase(os.path.abspath(self.temp_dir)),
+        }
+        source_files = [self.current_target_file]
+        if os.path.isfile(self._autosave_path):
+            try:
+                with open(self._autosave_path, "r", encoding="utf-8") as autosave_file:
+                    autosave_project = json.load(autosave_file)
+            except FileNotFoundError:
+                pass
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                logging.exception(
+                    "Could not read automatic project backup for temporary directory cleanup"
+                )
+            else:
+                if isinstance(autosave_project, dict):
+                    source_files.append(autosave_project.get("source_file"))
+
+        for source_file in source_files:
+            if isinstance(source_file, str) and source_file:
+                source_dir = os.path.normcase(
+                    os.path.abspath(os.path.dirname(source_file))
+                )
+                protected_dirs.add(source_dir)
+
+        temp_root = os.path.abspath(tempfile.gettempdir())
+        try:
+            temp_dirs = os.scandir(temp_root)
+        except OSError:
+            logging.exception("Could not scan temporary directory")
+            return
+
+        with temp_dirs:
+            for entry in temp_dirs:
+                if not entry.name.startswith("concert_dl_"):
+                    continue
+                try:
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                except OSError:
+                    logging.exception("Could not inspect temporary directory %s", entry.path)
+                    continue
+
+                candidate = os.path.normcase(os.path.abspath(entry.path))
+                is_protected = False
+                for protected_dir in protected_dirs:
+                    try:
+                        if os.path.commonpath((candidate, protected_dir)) == candidate:
+                            is_protected = True
+                            break
+                    except ValueError:
+                        continue
+                if not is_protected:
+                    shutil.rmtree(entry.path, ignore_errors=True)
 
     def _restore_autosave_if_available(self):
         if not os.path.isfile(self._autosave_path):
+            self._cleanup_stale_temp_dirs()
             return
         try:
             with open(self._autosave_path, "r", encoding="utf-8") as f:
@@ -2257,6 +2319,7 @@ class ConcertSplitterMainWindow(QMainWindow):
                 raise ValueError("Aucune piste")
         except Exception:
             self._clear_autosave_file()
+            self._cleanup_stale_temp_dirs()
             return
 
         reply = QMessageBox.question(
@@ -2270,6 +2333,7 @@ class ConcertSplitterMainWindow(QMainWindow):
             self.open_project_from_path(self._autosave_path, allow_source_redownload=True)
         else:
             self._clear_autosave_file()
+        self._cleanup_stale_temp_dirs()
 
     def _on_save_project_clicked(self):
         if not self.current_target_file or not os.path.isfile(self.current_target_file):
@@ -2504,7 +2568,9 @@ class ConcertSplitterMainWindow(QMainWindow):
                 with self._autosave_state_lock:
                     gen = self._autosave_generation
                 self._write_autosave_snapshot(project, gen)
-        if self.temp_dir and os.path.exists(self.temp_dir):
+        if self.temp_dir and os.path.exists(self.temp_dir) and (
+            self._extraction_succeeded or not os.path.isfile(self._autosave_path)
+        ):
             shutil.rmtree(self.temp_dir, ignore_errors=True)
         super().closeEvent(event)
 

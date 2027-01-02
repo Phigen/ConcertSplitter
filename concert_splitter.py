@@ -1,4 +1,4 @@
-APP_VERSION = "3.3.0"
+APP_VERSION = "3.4.0"
 DIRECT_COPY_FORMAT = "Copie directe (sans perte)"
 EXPORT_FORMATS = ("mp3", "flac", "m4a", "opus", DIRECT_COPY_FORMAT)
 COVER_COMPATIBLE_FORMATS = ("mp3", "m4a", "mp4", "flac")
@@ -364,7 +364,9 @@ class ConcertSplitterWindow(Gtk.Window):
 
     def cleanup_temp(self):
         self.stop_audio_preview()
-        if self.temp_dir and os.path.exists(self.temp_dir):
+        if self.temp_dir and os.path.exists(self.temp_dir) and (
+            self._extraction_succeeded or not os.path.isfile(self._autosave_path)
+        ):
             shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     def _build_project_data(self):
@@ -500,16 +502,19 @@ class ConcertSplitterWindow(Gtk.Window):
         return False
 
     def _remove_autosave_file(self, generation):
-        with self._autosave_write_lock:
-            with self._autosave_state_lock:
-                if generation != self._autosave_generation:
-                    return
-            try:
-                os.remove(self._autosave_path)
-            except FileNotFoundError:
-                pass
-            except OSError:
-                logging.exception("Could not remove automatic project backup")
+        try:
+            with self._autosave_write_lock:
+                with self._autosave_state_lock:
+                    if generation != self._autosave_generation:
+                        return
+                try:
+                    os.remove(self._autosave_path)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    logging.exception("Could not remove automatic project backup")
+        finally:
+            self._cleanup_stale_temp_dirs()
 
     def _clear_autosave_file(self, wait=False):
         self._autosave_dirty = False
@@ -527,6 +532,63 @@ class ConcertSplitterWindow(Gtk.Window):
                 args=(generation,),
                 daemon=True,
             ).start()
+        self._cleanup_stale_temp_dirs()
+
+    def _cleanup_stale_temp_dirs(self):
+        protected_dirs = {
+            os.path.normcase(os.path.abspath(self.temp_dir)),
+        }
+        source_files = [self.current_target_file]
+        if os.path.isfile(self._autosave_path):
+            try:
+                with open(self._autosave_path, "r", encoding="utf-8") as autosave_file:
+                    autosave_project = json.load(autosave_file)
+            except FileNotFoundError:
+                pass
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                logging.exception(
+                    "Could not read automatic project backup for temporary directory cleanup"
+                )
+            else:
+                if isinstance(autosave_project, dict):
+                    source_files.append(autosave_project.get("source_file"))
+
+        for source_file in source_files:
+            if isinstance(source_file, str) and source_file:
+                source_dir = os.path.normcase(
+                    os.path.abspath(os.path.dirname(source_file))
+                )
+                protected_dirs.add(source_dir)
+
+        temp_root = os.path.abspath(tempfile.gettempdir())
+        try:
+            temp_dirs = os.scandir(temp_root)
+        except OSError:
+            logging.exception("Could not scan temporary directory")
+            return
+
+        with temp_dirs:
+            for entry in temp_dirs:
+                if not entry.name.startswith("concert_dl_"):
+                    continue
+                try:
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                except OSError:
+                    logging.exception("Could not inspect temporary directory %s", entry.path)
+                    continue
+
+                candidate = os.path.normcase(os.path.abspath(entry.path))
+                is_protected = False
+                for protected_dir in protected_dirs:
+                    try:
+                        if os.path.commonpath((candidate, protected_dir)) == candidate:
+                            is_protected = True
+                            break
+                    except ValueError:
+                        continue
+                if not is_protected:
+                    shutil.rmtree(entry.path, ignore_errors=True)
 
     def _restore_autosave_if_available(self):
         if os.path.isfile(self._autosave_path):
@@ -534,6 +596,7 @@ class ConcertSplitterWindow(Gtk.Window):
                 target=self._validate_autosave_for_restore,
                 daemon=True,
             ).start()
+        self._cleanup_stale_temp_dirs()
         return False
 
     def _validate_autosave_for_restore(self):
@@ -594,6 +657,10 @@ class ConcertSplitterWindow(Gtk.Window):
                 with self._autosave_state_lock:
                     generation = self._autosave_generation
                 self._write_autosave_snapshot(project, generation)
+        if self.temp_dir and os.path.exists(self.temp_dir) and (
+            self._extraction_succeeded or not os.path.isfile(self._autosave_path)
+        ):
+            shutil.rmtree(self.temp_dir, ignore_errors=True)
         Gtk.main_quit()
 
     def _make_section_label(self, text):
@@ -4587,7 +4654,7 @@ class ConcertSplitterWindow(Gtk.Window):
         content.pack_start(logo_image, False, False, 0)
 
         title = Gtk.Label()
-        title.set_markup("<span size='large' weight='bold'>ConcertSplitter v3.3.0</span>")
+        title.set_markup("<span size='large' weight='bold'>ConcertSplitter v3.4.0</span>")
         title.set_xalign(0.5)
         title.set_justify(Gtk.Justification.CENTER)
         content.pack_start(title, False, False, 0)

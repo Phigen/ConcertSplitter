@@ -23,7 +23,7 @@ import zipfile
 from html.parser import HTMLParser
 from PySide6.QtCore import QStandardPaths
 
-APP_VERSION = "3.3.0"
+APP_VERSION = "3.4.0"
 DIRECT_COPY_FORMAT = "Copie directe (sans perte)"
 EXPORT_FORMATS = ("mp3", "flac", "m4a", "opus", DIRECT_COPY_FORMAT)
 COVER_COMPATIBLE_FORMATS = ("mp3", "m4a", "mp4", "flac")
