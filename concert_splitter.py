@@ -188,7 +188,7 @@ GLib.set_prgname("concertsplitter")
 class ConcertSplitterWindow(Gtk.Window):
     def __init__(self):
         super().__init__(title=f"ConcertSplitter v{APP_VERSION}")
-        self.set_size_request(1060, 690)
+        self.set_size_request(1060, -1)
         default_height = 690
         try:
             display = Gdk.Display.get_default()
@@ -704,7 +704,7 @@ class ConcertSplitterWindow(Gtk.Window):
         # COLONNE GAUCHE : SIDEBAR RÉGLAGES (345 px)
         # =====================================================================
         sidebar_scroll = Gtk.ScrolledWindow()
-        sidebar_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sidebar_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.NEVER)
         sidebar_scroll.set_size_request(345, -1)
         sidebar_scroll.get_style_context().add_class("sidebar")
         paned.pack_start(sidebar_scroll, False, False, 0)
@@ -1010,8 +1010,8 @@ class ConcertSplitterWindow(Gtk.Window):
         )
 
         sidebar_spacer = Gtk.Box()
-        sidebar_spacer.set_vexpand(False)
-        sidebar.pack_start(sidebar_spacer, False, False, 0)
+        sidebar_spacer.set_vexpand(True)
+        sidebar.pack_start(sidebar_spacer, True, True, 0)
 
         # Bouton principal d'analyse tout en bas de la sidebar
         self.btn_analyze = Gtk.Button.new_from_icon_name("system-search-symbolic", Gtk.IconSize.BUTTON)
@@ -1021,12 +1021,12 @@ class ConcertSplitterWindow(Gtk.Window):
         self.btn_analyze.get_style_context().add_class("pill-btn")
         self.btn_analyze.set_size_request(-1, 38)
         self.btn_analyze.connect("clicked", self.on_analyze_clicked)
-        sidebar.pack_start(self.btn_analyze, False, False, 2)
+        sidebar.pack_start(self.btn_analyze, False, False, 0)
 
         # =====================================================================
         # COLONNE DROITE : ESPACE D'ANALYSE, ÉDITION ET EXPORTATION
         # =====================================================================
-        right_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=16)
+        right_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_start=16, margin_end=16, margin_top=14, margin_bottom=12)
         paned.pack_start(right_box, True, True, 0)
 
         # En-tête de la zone droite
@@ -1227,13 +1227,16 @@ class ConcertSplitterWindow(Gtk.Window):
         end_controls.pack_start(self.btn_split, False, False, 0)
 
         shortcuts_hint = Gtk.Label(
-            label="Espace : Lecture/Stop • ←/→ : Curseur (±1s, +Shift ±0,1s) "
-            "• S : Scinder • Suppr : Supprimer • Ctrl+Z : Annuler • Ctrl+S : Sauver"
-            " • T : Transition • M : Marqueur (Ctrl+M : Découper)"
-            " • I/O : Caler début/fin"
+            label="Espace : Lecture • ←/→ : Curseur • S : Scinder • I/O : Caler • "
+            "M : Marqueur • T : Transition • Ctrl+Z : Annuler • Ctrl+? : Aide"
+        )
+        shortcuts_hint.set_tooltip_text(
+            "Espace : Lecture/Stop • ←/→ : Curseur (±1s, +Shift ±0,1s) • "
+            "S : Scinder • I/O : Caler début/fin • M : Marqueur (Ctrl+M : Découper) • "
+            "T : Transition • Suppr : Supprimer • Ctrl+Z : Annuler • Ctrl+S : Sauver"
         )
         shortcuts_hint.get_style_context().add_class("shortcuts-hint")
-        shortcuts_hint.set_xalign(0)
+        shortcuts_hint.set_xalign(0.5)
         shortcuts_hint.set_line_wrap(False)
         shortcuts_hint.set_ellipsize(Pango.EllipsizeMode.END)
         shortcuts_hint.set_hexpand(True)
