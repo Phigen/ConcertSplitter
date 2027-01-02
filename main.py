@@ -2696,7 +2696,7 @@ class ConcertSplitterMainWindow(QMainWindow):
         super().closeEvent(event)
 
 
-from PySide6.QtCore import QLocale
+from PySide6.QtCore import QLibraryInfo, QLocale, QTranslator
 
 
 def main():
@@ -2705,7 +2705,7 @@ def main():
     QApplication.setOrganizationName("Phigen")
 
     QLocale.setDefault(QLocale(QLocale.Language.French, QLocale.Country.France))
-    app = QApplication(sys.argv)
+    app = QApplication(sys.argv); _tr = QTranslator(app); _tr.load("qtbase_fr", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)) and app.installTranslator(_tr)
     window = ConcertSplitterMainWindow()
     window.show()
     sys.exit(app.exec())
