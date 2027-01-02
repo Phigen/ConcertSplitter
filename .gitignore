@@ -22,3 +22,4 @@ dist/
 *.spec
 __pycache__/
 *.icns
+.DS_Store

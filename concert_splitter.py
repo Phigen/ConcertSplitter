@@ -1784,10 +1784,17 @@ class ConcertSplitterWindow(Gtk.Window):
         self.wave_area.queue_draw()
 
     def on_wave_draw(self, widget, cr):
+        _w, _h, _r = widget.get_allocated_width(), widget.get_allocated_height(), 8.0
+        cr.save(); cr.new_sub_path()
+        cr.arc(_w-_r-0.5,_r+0.5,_r,-1.5708,0); cr.arc(_w-_r-0.5,_h-_r-0.5,_r,0,1.5708); cr.arc(_r+0.5,_h-_r-0.5,_r,1.5708,3.1416); cr.arc(_r+0.5,_r+0.5,_r,3.1416,4.7124)
+        cr.close_path(); cr.clip()
         if self.wave_pixbuf is not None:
             Gdk.cairo_set_source_pixbuf(cr, self.wave_pixbuf, 0, 0)
             cr.paint()
         return False
+        cr.restore(); cr.new_sub_path()
+        cr.arc(_w-_r-0.5,_r+0.5,_r,-1.5708,0); cr.arc(_w-_r-0.5,_h-_r-0.5,_r,0,1.5708); cr.arc(_r+0.5,_h-_r-0.5,_r,1.5708,3.1416); cr.arc(_r+0.5,_r+0.5,_r,3.1416,4.7124)
+        cr.close_path(); cr.set_source_rgba(0.5,0.5,0.5,0.25); cr.set_line_width(1.0); cr.stroke()
 
     def _detect_edge_near_x(self, x_pos, width):
         if not (0 <= self.selected_track_idx < len(self.detected_segments)) or self.total_duration <= 0:
