@@ -87,8 +87,6 @@ class ConcertSplitterMainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(f"ConcertSplitter v{APP_VERSION}")
-        self.setMinimumWidth(980)
-        self.resize(1020, 730)
 
         icon_path = get_resource_path("concertsplitter.png")
         if os.path.isfile(icon_path):
@@ -156,8 +154,9 @@ class ConcertSplitterMainWindow(QMainWindow):
 
         QTimer.singleShot(600, self._restore_autosave_if_available)
         self.adjustSize()
-        self.setMinimumHeight(self.sizeHint().height())
-        self.resize(1020, self.sizeHint().height())
+        self.setMinimumSize(
+            max(1040, self.sizeHint().width()), self.sizeHint().height()
+        )
 
     def _connect_signals(self):
         self._progressUpdated.connect(self._set_progress)
@@ -629,44 +628,43 @@ class ConcertSplitterMainWindow(QMainWindow):
         self.btn_next_track.setEnabled(False)
         self.btn_next_track.clicked.connect(lambda: self._navigate_track(1))
         tools_row1.addWidget(self.btn_next_track)
-        tools_row1.addStretch(1)
-        right_box.addLayout(tools_row1)
-
-        tools_row_end = QHBoxLayout()
-        tools_row_end.setSpacing(6)
-        tools_row_end.addStretch(1)
-        tools_row_end.addWidget(QLabel("Fin :"))
+        tools_row1.addWidget(QLabel("Fin :"))
         self.btn_end_minus = QPushButton("-1s")
         self.btn_end_minus.setMaximumWidth(40)
         self.btn_end_minus.setEnabled(False)
         self.btn_end_minus.clicked.connect(lambda: self._nudge_time("end", -1.0))
-        tools_row_end.addWidget(self.btn_end_minus)
+        tools_row1.addWidget(self.btn_end_minus)
 
         self.btn_end_plus = QPushButton("+1s")
         self.btn_end_plus.setMaximumWidth(40)
         self.btn_end_plus.setEnabled(False)
         self.btn_end_plus.clicked.connect(lambda: self._nudge_time("end", 1.0))
-        tools_row_end.addWidget(self.btn_end_plus)
+        tools_row1.addWidget(self.btn_end_plus)
 
         self.btn_preview_end = QPushButton("▶ Fin (5s)")
         self.btn_preview_end.setEnabled(False)
         self.btn_preview_end.clicked.connect(lambda: self._on_preview_clicked("end"))
-        tools_row_end.addWidget(self.btn_preview_end)
+        tools_row1.addWidget(self.btn_preview_end)
 
         self.btn_split = QPushButton("✂ Scinder")
         self.btn_split.setEnabled(False)
         self.btn_split.clicked.connect(self._on_split_clicked)
-        tools_row_end.addWidget(self.btn_split)
-        tools_row_end.addStretch(1)
-        right_box.addLayout(tools_row_end)
+        tools_row1.addWidget(self.btn_split)
+        tools_row1.addStretch(1)
+        right_box.addLayout(tools_row1)
 
         shortcuts_hint = QLabel(
-            "Espace : Lecture/Stop • ←/→ : Curseur (±1s, +Shift ±0,1s) "
-            "• S : Scinder • Suppr : Supprimer • Ctrl+Z : Annuler • Ctrl+S : Sauver"
-            " • T : Transition • M : Marqueur (Ctrl+M : Découper) • I/O : Caler début/fin"
+            "Espace : Lecture • ←/→ : Curseur • S : Scinder • I/O : Caler • "
+            "M : Marqueur • T : Transition • Ctrl+Z : Annuler • Ctrl+? : Aide"
         )
-        shortcuts_hint.setWordWrap(True)
-        shortcuts_hint.setStyleSheet("font-size: 11px; opacity: 0.7;")
+        shortcuts_hint.setToolTip(
+            "Espace : Lecture/Stop • ←/→ : Curseur (±1s, +Shift ±0,1s) • "
+            "S : Scinder • I/O : Caler début/fin • M : Marqueur (Ctrl+M : Découper) • "
+            "T : Transition • Suppr : Supprimer • Ctrl+Z : Annuler • Ctrl+S : Sauver"
+        )
+        shortcuts_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        shortcuts_hint.setWordWrap(False)
+        shortcuts_hint.setStyleSheet("font-size: 10.5px; opacity: 0.7;")
         right_box.addWidget(shortcuts_hint)
 
         # Statut & barre de progression
