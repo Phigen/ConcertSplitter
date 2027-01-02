@@ -157,3 +157,13 @@ chmod +x build_appimage.sh
 ## Crédits & Développement
 
 Créé par **Phigen**, avec l'assistance de Google Gemini et de GitHub Copilot.
+
+### macOS
+* **Image disque autonome (recommandé) :** Téléchargez `ConcertSplitter-3.4.0-macOS.dmg` depuis la page [Releases](https://github.com), glissez **ConcertSplitter.app** dans le dossier *Applications* et lancez-le (clic droit > *Ouvrir* au premier lancement si Gatekeeper le demande).
+* **Depuis les sources Python :**
+  ```bash
+  python3 -m venv .venv-mac
+  source .venv-mac/bin/activate
+  pip install -r requirements.txt
+  python main.py
+  ```
