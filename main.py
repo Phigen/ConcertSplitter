@@ -244,7 +244,7 @@ class ConcertSplitterMainWindow(QMainWindow):
 
     def _make_section_label(self, text: str) -> QLabel:
         lbl = QLabel(f"<b>{text.upper()}</b>")
-        lbl.setStyleSheet("font-size: 11px; opacity: 0.75; margin-top: 4px;")
+        lbl.setStyleSheet("font-size: 11px; opacity: 0.75; margin-top: 4px; margin-bottom: 4px;")
         return lbl
 
     def _make_separator(self) -> QFrame:
@@ -266,7 +266,7 @@ class ConcertSplitterMainWindow(QMainWindow):
         sidebar_widget = QWidget()
         sidebar_widget.setFixedWidth(365)
         sidebar = QVBoxLayout(sidebar_widget)
-        sidebar.setContentsMargins(10, 8, 10, 8)
+        sidebar.setContentsMargins(10, 8, 10, 14)
         sidebar.setSpacing(4)
         main_layout.addWidget(sidebar_widget)
 
@@ -363,7 +363,8 @@ class ConcertSplitterMainWindow(QMainWindow):
 
         tab_sil = QWidget()
         sil_form = QFormLayout(tab_sil)
-        sil_form.setContentsMargins(8, 6, 8, 6)
+        sil_form.setContentsMargins(8, 2, 8, 2)
+        sil_form.setVerticalSpacing(2)
         self.spin_thresh = QSpinBox()
         self.spin_thresh.setRange(-70, -10)
         self.spin_thresh.setValue(-35)
@@ -476,8 +477,9 @@ class ConcertSplitterMainWindow(QMainWindow):
         sidebar.addStretch(1)
 
         # Bouton principal d'analyse
+        sidebar.addSpacing(8)
         self.btn_analyze = QPushButton("🔍 Analyser le concert")
-        self.btn_analyze.setMinimumHeight(38)
+        self.btn_analyze.setMinimumHeight(34)
         self.btn_analyze.setStyleSheet("font-weight: bold;")
         self.btn_analyze.clicked.connect(self._on_analyze_clicked)
         sidebar.addWidget(self.btn_analyze)
@@ -710,6 +712,18 @@ class ConcertSplitterMainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+?"), self).activated.connect(lambda: ShortcutsDialog(self).exec())
         QShortcut(QKeySequence("Ctrl+Shift+/"), self).activated.connect(lambda: ShortcutsDialog(self).exec())
         QShortcut(QKeySequence("Ctrl+Z"), self).activated.connect(self._on_undo_clicked)
+        sc_space = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
+        sc_space.setContext(Qt.ShortcutContext.WindowShortcut)
+        sc_space.activated.connect(self._on_space_shortcut)
+
+    def _on_space_shortcut(self):
+        focus = QApplication.focusWidget()
+        if isinstance(focus, QLineEdit) or self.table.state() == QAbstractItemView.State.EditingState:
+            return
+        if self._preview_is_running():
+            self.stop_audio_preview()
+        elif self.current_target_file:
+            self._on_preview_clicked("cursor")
 
     def keyPressEvent(self, event):
         # Ignorer les raccourcis mono-touche si un champ texte ou éditeur de cellule est actif
@@ -1256,6 +1270,7 @@ class ConcertSplitterMainWindow(QMainWindow):
             new_end = max(start + 2.0, min(max_end, end + delta))
             self.detected_segments[idx] = (start, new_end, title, enabled)
         self._populate_tree(self.detected_segments, self.total_duration)
+        self.table.selectRow(idx)
 
     def _on_rename_clicked(self):
         rows = self._selected_rows()
@@ -2050,6 +2065,7 @@ class ConcertSplitterMainWindow(QMainWindow):
         self.waveform.peaks = peaks
         self.waveform.total_duration = total_dur
         self._populate_tree(segs, total_dur)
+        self.table.setFocus()
 
     def _on_metadata_autofilled_ui(self, artist: str, album: str, year: str):
         if artist and not self.entry_artist.text().strip():
@@ -2555,6 +2571,7 @@ class ConcertSplitterMainWindow(QMainWindow):
         self._set_progress(1.0, f"Projet chargé : {len(self.detected_segments)} pistes.", False)
         self._set_buttons_enabled(True)
         self._autosave_suspended = False
+        self.table.setFocus()
 
     def closeEvent(self, event):
         self._closing = True
