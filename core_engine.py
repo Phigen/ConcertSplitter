@@ -413,7 +413,7 @@ class ConcertEngine:
             ):
                 if progress_cb:
                     progress_cb(None, f"Téléchargement de {tool} pour macOS...", True)
-                zip_url = f"https://evermeet.cx/{tool}/zip"
+                zip_url = f"https://evermeet.cx/{tool}/getrelease/zip"
                 tmp_zip = os.path.join(self.app_data_dir, f"{tool}.zip")
                 urllib.request.urlretrieve(zip_url, tmp_zip)
                 with zipfile.ZipFile(tmp_zip, "r") as zf:

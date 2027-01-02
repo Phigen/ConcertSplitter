@@ -2696,11 +2696,15 @@ class ConcertSplitterMainWindow(QMainWindow):
         super().closeEvent(event)
 
 
+from PySide6.QtCore import QLocale
+
+
 def main():
     QApplication.setApplicationName("ConcertSplitter")
     QApplication.setApplicationVersion(APP_VERSION)
     QApplication.setOrganizationName("Phigen")
 
+    QLocale.setDefault(QLocale(QLocale.Language.French, QLocale.Country.France))
     app = QApplication(sys.argv)
     window = ConcertSplitterMainWindow()
     window.show()
